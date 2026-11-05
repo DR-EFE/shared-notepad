@@ -226,6 +226,24 @@ body {
   color: var(--text-muted);
 }
 
+.remember-profile-option {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.2rem 0 1rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-profile-option input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .input-with-icon {
   position: relative;
   display: flex;

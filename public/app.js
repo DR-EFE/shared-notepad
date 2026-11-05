@@ -1,5 +1,5 @@
 // Estado global de la aplicación
-let token = localStorage.getItem('notepad_token') || null;
+let token = localStorage.getItem('notepad_token') || sessionStorage.getItem('notepad_token') || null;
 let currentTab = 'note';
 let socket = null;
 let reconnectTimer = null;
@@ -24,6 +24,7 @@ const loginBtn = document.getElementById('login-btn');
 const passwordGroup = document.getElementById('password-group');
 const passwordLabel = document.getElementById('password-label');
 const passwordInput = document.getElementById('password-input');
+const rememberProfileInput = document.getElementById('remember-profile');
 const loginError = document.getElementById('login-error');
 const logoutBtn = document.getElementById('logout-btn');
 const usersGrid = document.getElementById('users-grid');
@@ -131,6 +132,8 @@ async function apiFetch(endpoint, options = {}) {
 function handleUnauthorized() {
   token = null;
   localStorage.removeItem('notepad_token');
+  localStorage.removeItem('notepad_remember_profile');
+  sessionStorage.removeItem('notepad_token');
   if (socket) {
     socket.close();
     socket = null;
@@ -138,6 +141,7 @@ function handleUnauthorized() {
   appScreen.classList.add('hidden');
   loginScreen.classList.remove('hidden');
   passwordInput.value = '';
+  if (rememberProfileInput) rememberProfileInput.checked = false;
   loginError.textContent = 'Tu sesión ha expirado o no es válida.';
   renderUserSelector();
 }
@@ -221,6 +225,10 @@ async function initApp() {
     });
     const data = await res.json();
     if (res.ok) {
+      if (data.userId) {
+        selectedUser = data.userId;
+        localStorage.setItem('notepad_last_user', data.userId);
+      }
       showApp(data.username);
     } else {
       handleUnauthorized();
@@ -234,6 +242,9 @@ function showLogin() {
   loginScreen.classList.remove('hidden');
   appScreen.classList.add('hidden');
   setMarkdownPreviewMode(false);
+  if (rememberProfileInput) {
+    rememberProfileInput.checked = localStorage.getItem('notepad_remember_profile') === '1';
+  }
   renderUserSelector();
 }
 
@@ -367,7 +378,15 @@ loginForm.addEventListener('submit', async (e) => {
     const data = await res.json();
     if (res.ok && data.token) {
       token = data.token;
-      localStorage.setItem('notepad_token', token);
+      if (rememberProfileInput && rememberProfileInput.checked) {
+        localStorage.setItem('notepad_token', token);
+        localStorage.setItem('notepad_remember_profile', '1');
+        sessionStorage.removeItem('notepad_token');
+      } else {
+        sessionStorage.setItem('notepad_token', token);
+        localStorage.removeItem('notepad_token');
+        localStorage.removeItem('notepad_remember_profile');
+      }
       showApp(data.username || selectedUser);
     } else {
       loginError.textContent = data.error || 'Contraseña incorrecta';
