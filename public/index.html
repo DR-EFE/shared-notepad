@@ -118,7 +118,7 @@
                 <div class="note-breadcrumb">
                   <span id="active-group-label" class="breadcrumb-group">Grupo</span>
                   <span class="breadcrumb-separator">/</span>
-                  <input type="text" id="active-note-title" class="active-note-title-input" placeholder="Título de la nota..." maxlength="100">
+                  <input type="text" id="active-note-title" class="active-note-title-input" placeholder="Nombre de la nota (opcional)" maxlength="100">
                 </div>
               </div>
 
@@ -133,6 +133,7 @@
                   <span class="sync-text">En vivo</span>
                 </div>
                 <div class="editor-actions">
+                  <button id="btn-markdown-preview" class="btn-secondary markdown-preview-button" type="button" title="Ver la nota renderizada como Markdown">Vista previa</button>
                   <div class="dropdown-wrapper">
                     <button id="btn-export-dropdown" class="btn-icon-subtle" title="Exportar nota o respaldo">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -170,6 +171,7 @@
 
             <div class="textarea-wrapper">
               <textarea id="note-textarea" placeholder="Escribe aquí tus notas o códigos... (Soporta Tab para sangría, pegar capturas con Ctrl+V y guardado instantáneo)" spellcheck="false"></textarea>
+              <article id="markdown-preview" class="markdown-preview hidden" aria-live="polite"></article>
             </div>
           </div>
         </div>

@@ -29,11 +29,16 @@ if (APP_PASSWORD === 'changeme' || APP_SECRET === 'changeme') {
   console.warn('[Aviso] Configura APP_PASSWORD y APP_SECRET en .env antes de exponer el servidor.');
 }
 
-// Broadcast helper a todos los clientes WebSocket autenticados
-function broadcast(data, excludeWs = null) {
+// Broadcast helper solo a los clientes WebSocket del mismo usuario
+function broadcast(data, excludeWs = null, userId = null) {
   const message = JSON.stringify(data);
   wss.clients.forEach(client => {
-    if (client !== excludeWs && client.readyState === WebSocket.OPEN && client.isAuthenticated) {
+    if (
+      client !== excludeWs &&
+      client.readyState === WebSocket.OPEN &&
+      client.isAuthenticated &&
+      (userId === null || client.userId === userId)
+    ) {
       client.send(message);
     }
   });
@@ -44,6 +49,8 @@ const STORAGE_DIR = path.join(__dirname, 'storage');
 const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
 const NOTE_FILE = path.join(STORAGE_DIR, 'note.txt');
 const NOTES_DATA_FILE = path.join(STORAGE_DIR, 'notes_data.json');
+const USER_NOTES_DATA_FILE = path.join(STORAGE_DIR, 'notes_data_by_user.json');
+const DEFAULT_USER_ID = 'invitado';
 
 if (!fs.existsSync(STORAGE_DIR)) {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
@@ -52,30 +59,14 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-// Cargar o inicializar estructura de grupos y notas
-function loadNotesData() {
-  if (fs.existsSync(NOTES_DATA_FILE)) {
-    try {
-      const data = JSON.parse(fs.readFileSync(NOTES_DATA_FILE, 'utf8'));
-      if (data && Array.isArray(data.groups) && data.groups.length > 0) {
-        return data;
-      }
-    } catch (e) {
-      console.error('[Aviso] Error al leer notes_data.json, regenerando:', e);
-    }
-  }
+function isNotesData(value) {
+  return value && Array.isArray(value.groups) && value.groups.length > 0;
+}
 
-  // Si existe note.txt previo, migrar su contenido a la nota inicial
-  let initialContent = '';
-  if (fs.existsSync(NOTE_FILE)) {
-    try {
-      initialContent = fs.readFileSync(NOTE_FILE, 'utf8');
-    } catch (e) {}
-  }
-
-  const initialNoteId = 'note_' + Date.now();
-  const initialGroupId = 'group_' + Date.now();
-  const defaultData = {
+function createDefaultNotesData(initialContent = '') {
+  const initialNoteId = 'note_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
+  const initialGroupId = 'group_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
+  return {
     groups: [
       {
         id: initialGroupId,
@@ -93,6 +84,30 @@ function loadNotesData() {
     ],
     activeNoteId: initialNoteId
   };
+}
+
+// Cargar o inicializar estructura de grupos y notas
+function loadNotesData() {
+  if (fs.existsSync(NOTES_DATA_FILE)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(NOTES_DATA_FILE, 'utf8'));
+      if (isNotesData(data)) {
+        return data;
+      }
+    } catch (e) {
+      console.error('[Aviso] Error al leer notes_data.json, regenerando:', e);
+    }
+  }
+
+  // Si existe note.txt previo, migrar su contenido a la nota inicial
+  let initialContent = '';
+  if (fs.existsSync(NOTE_FILE)) {
+    try {
+      initialContent = fs.readFileSync(NOTE_FILE, 'utf8');
+    } catch (e) {}
+  }
+
+  const defaultData = createDefaultNotesData(initialContent);
 
   try {
     fs.writeFileSync(NOTES_DATA_FILE, JSON.stringify(defaultData, null, 2), 'utf8');
@@ -102,19 +117,58 @@ function loadNotesData() {
   return defaultData;
 }
 
-let notesStore = loadNotesData();
+function loadNotesStores() {
+  if (fs.existsSync(USER_NOTES_DATA_FILE)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(USER_NOTES_DATA_FILE, 'utf8'));
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        return data;
+      }
+    } catch (e) {
+      console.error('[Aviso] Error al leer notes_data_by_user.json, regenerando:', e);
+    }
+  }
+
+  // Migrar el almacenamiento anterior, que era compartido, al perfil Invitado.
+  return { [DEFAULT_USER_ID]: loadNotesData() };
+}
+
+let notesStores = loadNotesStores();
+
+function getUserId(user) {
+  const rawUserId = user && (user.userId || user.username);
+  const normalized = String(rawUserId || DEFAULT_USER_ID)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]/g, '_');
+  return normalized || DEFAULT_USER_ID;
+}
+
+function getNotesStoreByUserId(userId) {
+  if (!isNotesData(notesStores[userId])) {
+    notesStores[userId] = createDefaultNotesData();
+    persistNotesDataDebounced();
+  }
+  return notesStores[userId];
+}
+
+function getNotesStore(req) {
+  return getNotesStoreByUserId(getUserId(req.user));
+}
 
 let saveDebounceTimer = null;
 function persistNotesDataDebounced() {
   clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(() => {
-    fs.writeFile(NOTES_DATA_FILE, JSON.stringify(notesStore, null, 2), 'utf8', (err) => {
-      if (err) console.error('[Error] Error al persistir notes_data.json:', err);
+    fs.writeFile(USER_NOTES_DATA_FILE, JSON.stringify(notesStores, null, 2), 'utf8', (err) => {
+      if (err) console.error('[Error] Error al persistir notas por usuario:', err);
     });
   }, 250);
 }
 
-function findNoteAndGroup(noteId) {
+function findNoteAndGroup(notesStore, noteId) {
   for (const group of notesStore.groups) {
     const note = group.notes.find(n => n.id === noteId);
     if (note) return { group, note };
@@ -132,7 +186,15 @@ app.get('/health', (req, res) => {
 });
 
 // Función para sanitizar nombres de archivo (evita path traversal y caracteres peligrosos)
-function sanitizeFilename(originalName) {
+function getUserUploadsDir(userId) {
+  const userUploadsDir = path.join(UPLOADS_DIR, userId);
+  if (!fs.existsSync(userUploadsDir)) {
+    fs.mkdirSync(userUploadsDir, { recursive: true });
+  }
+  return userUploadsDir;
+}
+
+function sanitizeFilename(originalName, uploadsDir) {
   const ext = path.extname(originalName).toLowerCase();
   const base = path.basename(originalName, ext);
   // Limpiar caracteres extraños, reemplazar espacios por guiones bajos
@@ -141,20 +203,49 @@ function sanitizeFilename(originalName) {
   
   let candidate = `${cleanBase}${ext}`;
   let counter = 1;
-  while (fs.existsSync(path.join(UPLOADS_DIR, candidate))) {
+  while (fs.existsSync(path.join(uploadsDir, candidate))) {
     candidate = `${cleanBase}_${counter}${ext}`;
     counter++;
   }
   return candidate;
 }
 
+function migrateLegacyUploads() {
+  const guestUploadsDir = getUserUploadsDir(DEFAULT_USER_ID);
+  let entries = [];
+  try {
+    entries = fs.readdirSync(UPLOADS_DIR, { withFileTypes: true });
+  } catch (err) {
+    console.error('[Aviso] No se pudieron revisar los archivos antiguos:', err.message);
+    return;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+
+    const sourcePath = path.join(UPLOADS_DIR, entry.name);
+    let targetName = entry.name;
+    if (fs.existsSync(path.join(guestUploadsDir, targetName))) {
+      targetName = sanitizeFilename(entry.name, guestUploadsDir);
+    }
+
+    try {
+      fs.renameSync(sourcePath, path.join(guestUploadsDir, targetName));
+    } catch (err) {
+      console.error(`[Aviso] No se pudo migrar el archivo ${entry.name}:`, err.message);
+    }
+  }
+}
+
+migrateLegacyUploads();
+
 // Configuración de Multer
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, UPLOADS_DIR);
+    cb(null, getUserUploadsDir(getUserId(req.user)));
   },
   filename: (req, file, cb) => {
-    const safeName = sanitizeFilename(file.originalname);
+    const safeName = sanitizeFilename(file.originalname, getUserUploadsDir(getUserId(req.user)));
     cb(null, safeName);
   }
 });
@@ -206,15 +297,15 @@ app.post('/api/login', (req, res) => {
 
   // 1. Perfil Invitado: no requiere contraseña
   if (userKey === 'invitado') {
-    const token = jwt.sign({ auth: true, username: 'Invitado', role: 'guest' }, APP_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ auth: true, userId: 'invitado', username: 'Invitado', role: 'guest' }, APP_SECRET, { expiresIn: '30d' });
     return res.json({ token, username: 'Invitado' });
   }
 
   // 2. Perfiles con contraseña definida en .env
   const configUsers = {
-    'efe': { name: 'Efe', pass: process.env.PASSWORD_EFE || 'efe123' },
-    'casa': { name: 'Casa', pass: process.env.PASSWORD_CASA || 'casa123' },
-    'chamba': { name: 'Chamba', pass: process.env.PASSWORD_CHAMBA || 'chamba123' }
+    'efe': { id: 'efe', name: 'Efe', pass: process.env.PASSWORD_EFE || 'efe123' },
+    'casa': { id: 'casa', name: 'Casa', pass: process.env.PASSWORD_CASA || 'casa123' },
+    'chamba': { id: 'chamba', name: 'Chamba', pass: process.env.PASSWORD_CHAMBA || 'chamba123' }
   };
 
   if (configUsers[userKey]) {
@@ -222,13 +313,13 @@ app.post('/api/login', (req, res) => {
     if (!password || password !== target.pass) {
       return res.status(401).json({ error: `Contraseña incorrecta para el usuario ${target.name}` });
     }
-    const token = jwt.sign({ auth: true, username: target.name, role: 'user' }, APP_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ auth: true, userId: target.id, username: target.name, role: 'user' }, APP_SECRET, { expiresIn: '30d' });
     return res.json({ token, username: target.name });
   }
 
   // 3. Fallback de contraseña maestra general si no se envía usuario
   if (!userKey && password && password === APP_PASSWORD) {
-    const token = jwt.sign({ auth: true, username: 'Usuario', role: 'admin' }, APP_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ auth: true, userId: 'usuario', username: 'Usuario', role: 'admin' }, APP_SECRET, { expiresIn: '30d' });
     return res.json({ token, username: 'Usuario' });
   }
 
@@ -240,28 +331,31 @@ app.use('/api', authMiddleware);
 
 // GET /api/me - Validar token actual y devolver datos del usuario
 app.get('/api/me', (req, res) => {
-  res.json({ ok: true, username: req.user ? req.user.username : 'Usuario' });
+  res.json({ ok: true, userId: getUserId(req.user), username: req.user ? req.user.username : 'Usuario' });
 });
 
 // GET /api/notes-data - Obtener todos los grupos y notas
 app.get('/api/notes-data', (req, res) => {
-  res.json(notesStore);
+  res.json(getNotesStore(req));
 });
 
 // POST /api/restore-backup - Restaurar notas completas desde un archivo de respaldo
 app.post('/api/restore-backup', (req, res) => {
+  const userId = getUserId(req.user);
   const { data } = req.body;
   if (!data || !Array.isArray(data.groups) || data.groups.length === 0) {
     return res.status(400).json({ error: 'Formato de respaldo no válido o vacío' });
   }
-  notesStore = data;
+  notesStores[userId] = data;
+  const notesStore = notesStores[userId];
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, userId);
   res.json({ success: true, activeNoteId: notesStore.activeNoteId });
 });
 
 // POST /api/groups - Crear nuevo grupo
 app.post('/api/groups', (req, res) => {
+  const notesStore = getNotesStore(req);
   const name = (req.body.name || '').trim();
   if (!name) {
     return res.status(400).json({ error: 'El nombre del grupo es obligatorio' });
@@ -274,12 +368,13 @@ app.post('/api/groups', (req, res) => {
   };
   notesStore.groups.push(newGroup);
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, getUserId(req.user));
   res.json(newGroup);
 });
 
 // PUT /api/groups/:id - Renombrar grupo
 app.put('/api/groups/:id', (req, res) => {
+  const notesStore = getNotesStore(req);
   const name = (req.body.name || '').trim();
   if (!name) {
     return res.status(400).json({ error: 'El nombre del grupo es obligatorio' });
@@ -290,12 +385,13 @@ app.put('/api/groups/:id', (req, res) => {
   }
   group.name = name;
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, getUserId(req.user));
   res.json(group);
 });
 
 // DELETE /api/groups/:id - Eliminar grupo y sus notas
 app.delete('/api/groups/:id', (req, res) => {
+  const notesStore = getNotesStore(req);
   const index = notesStore.groups.findIndex(g => g.id === req.params.id);
   if (index === -1) {
     return res.status(404).json({ error: 'Grupo no encontrado' });
@@ -306,7 +402,7 @@ app.delete('/api/groups/:id', (req, res) => {
   notesStore.groups.splice(index, 1);
 
   // Asegurar que activeNoteId siga siendo válido
-  const { note } = findNoteAndGroup(notesStore.activeNoteId);
+  const { note } = findNoteAndGroup(notesStore, notesStore.activeNoteId);
   if (!note) {
     const firstGroupWithNotes = notesStore.groups.find(g => g.notes.length > 0);
     if (firstGroupWithNotes) {
@@ -324,17 +420,18 @@ app.delete('/api/groups/:id', (req, res) => {
   }
 
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, getUserId(req.user));
   res.json({ success: true, activeNoteId: notesStore.activeNoteId });
 });
 
 // POST /api/groups/:groupId/notes - Crear nueva nota en un grupo
 app.post('/api/groups/:groupId/notes', (req, res) => {
+  const notesStore = getNotesStore(req);
   const group = notesStore.groups.find(g => g.id === req.params.groupId);
   if (!group) {
     return res.status(404).json({ error: 'Grupo no encontrado' });
   }
-  const title = (req.body.title || '').trim() || 'Nota sin título';
+  const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
   const content = typeof req.body.content === 'string' ? req.body.content : '';
   const newNote = {
     id: 'note_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
@@ -345,18 +442,19 @@ app.post('/api/groups/:groupId/notes', (req, res) => {
   group.notes.push(newNote);
   notesStore.activeNoteId = newNote.id;
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, getUserId(req.user));
   res.json(newNote);
 });
 
 // PUT /api/notes/:id - Actualizar título o contenido de una nota
 app.put('/api/notes/:id', (req, res) => {
-  const { group, note } = findNoteAndGroup(req.params.id);
+  const notesStore = getNotesStore(req);
+  const { group, note } = findNoteAndGroup(notesStore, req.params.id);
   if (!note) {
     return res.status(404).json({ error: 'Nota no encontrada' });
   }
   let changed = false;
-  if (typeof req.body.title === 'string' && req.body.title.trim()) {
+  if (typeof req.body.title === 'string') {
     note.title = req.body.title.trim();
     changed = true;
   }
@@ -372,14 +470,15 @@ app.put('/api/notes/:id', (req, res) => {
       noteId: note.id,
       content: note.content,
       title: note.title
-    });
+    }, null, getUserId(req.user));
   }
   res.json(note);
 });
 
 // DELETE /api/notes/:id - Eliminar una nota
 app.delete('/api/notes/:id', (req, res) => {
-  const { group, note } = findNoteAndGroup(req.params.id);
+  const notesStore = getNotesStore(req);
+  const { group, note } = findNoteAndGroup(notesStore, req.params.id);
   if (!group || !note) {
     return res.status(404).json({ error: 'Nota no encontrada' });
   }
@@ -406,13 +505,14 @@ app.delete('/api/notes/:id', (req, res) => {
   }
 
   persistNotesDataDebounced();
-  broadcast({ type: 'notes_data_update', data: notesStore });
+  broadcast({ type: 'notes_data_update', data: notesStore }, null, getUserId(req.user));
   res.json({ success: true, activeNoteId: notesStore.activeNoteId });
 });
 
 // GET /api/note - Compatibilidad de la nota actual
 app.get('/api/note', (req, res) => {
-  const { note } = findNoteAndGroup(notesStore.activeNoteId);
+  const notesStore = getNotesStore(req);
+  const { note } = findNoteAndGroup(notesStore, notesStore.activeNoteId);
   if (note) {
     return res.json({ content: note.content, id: note.id, title: note.title });
   }
@@ -421,15 +521,16 @@ app.get('/api/note', (req, res) => {
 
 // PUT /api/note - Compatibilidad de guardado
 app.put('/api/note', (req, res) => {
+  const notesStore = getNotesStore(req);
   const { content, noteId } = req.body;
   const targetId = noteId || notesStore.activeNoteId;
-  const { note } = findNoteAndGroup(targetId);
+  const { note } = findNoteAndGroup(notesStore, targetId);
   const text = typeof content === 'string' ? content : '';
   if (note) {
     note.content = text;
     note.updatedAt = Date.now();
     persistNotesDataDebounced();
-    broadcast({ type: 'note_update', noteId: note.id, content: text, title: note.title });
+    broadcast({ type: 'note_update', noteId: note.id, content: text, title: note.title }, null, getUserId(req.user));
     return res.json({ success: true });
   }
   res.status(404).json({ error: 'Nota no encontrada' });
@@ -444,7 +545,7 @@ app.post('/api/upload', upload.array('files'), (req, res) => {
     name: f.filename,
     size: f.size
   }));
-  broadcast({ type: 'files_update' });
+  broadcast({ type: 'files_update' }, null, getUserId(req.user));
   res.json({ uploaded });
 }, (err, req, res, next) => {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -455,14 +556,15 @@ app.post('/api/upload', upload.array('files'), (req, res) => {
 
 // GET /api/files - Lista de archivos
 app.get('/api/files', (req, res) => {
-  fs.readdir(UPLOADS_DIR, (err, files) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  fs.readdir(uploadsDir, (err, files) => {
     if (err) {
       return res.status(500).json({ error: 'Error al leer el directorio de archivos' });
     }
     const fileList = [];
     for (const file of files) {
       try {
-        const filePath = path.join(UPLOADS_DIR, file);
+        const filePath = path.join(uploadsDir, file);
         const stats = fs.statSync(filePath);
         if (stats.isFile()) {
           fileList.push({
@@ -483,8 +585,9 @@ app.get('/api/files', (req, res) => {
 
 // GET /api/files/:name - Descarga o visualización inline
 app.get('/api/files/:name', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
   const fileName = path.basename(req.params.name); // Protección básica path traversal
-  const filePath = path.join(UPLOADS_DIR, fileName);
+  const filePath = path.join(uploadsDir, fileName);
 
   if (!fs.existsSync(filePath)) {
     return res.status(404).send('Archivo no encontrado');
@@ -507,8 +610,9 @@ app.get('/api/files/:name', (req, res) => {
 
 // DELETE /api/files/:name - Borrar archivo
 app.delete('/api/files/:name', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
   const fileName = path.basename(req.params.name);
-  const filePath = path.join(UPLOADS_DIR, fileName);
+  const filePath = path.join(uploadsDir, fileName);
 
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'Archivo no encontrado' });
@@ -518,7 +622,7 @@ app.delete('/api/files/:name', (req, res) => {
     if (err) {
       return res.status(500).json({ error: 'No se pudo eliminar el archivo' });
     }
-    broadcast({ type: 'files_update' });
+    broadcast({ type: 'files_update' }, null, getUserId(req.user));
     res.json({ success: true });
   });
 });
@@ -526,6 +630,7 @@ app.delete('/api/files/:name', (req, res) => {
 // Manejo de conexiones WebSocket
 wss.on('connection', (ws, req) => {
   ws.isAuthenticated = false;
+  ws.userId = null;
 
   // Extraer token de url ej: ws://localhost:3000/?token=...
   try {
@@ -535,6 +640,7 @@ wss.on('connection', (ws, req) => {
       jwt.verify(token, APP_SECRET, (err, decoded) => {
         if (!err && decoded) {
           ws.isAuthenticated = true;
+          ws.userId = getUserId(decoded);
         }
       });
     }
@@ -549,6 +655,7 @@ wss.on('connection', (ws, req) => {
         jwt.verify(data.token, APP_SECRET, (err, decoded) => {
           if (!err && decoded) {
             ws.isAuthenticated = true;
+            ws.userId = getUserId(decoded);
             ws.send(JSON.stringify({ type: 'auth_ok' }));
           } else {
             ws.close();
@@ -561,8 +668,9 @@ wss.on('connection', (ws, req) => {
 
       // Evento de actualización de nota en tiempo real desde el cliente
       if (data.type === 'note_input') {
+        const notesStore = getNotesStoreByUserId(ws.userId || DEFAULT_USER_ID);
         const targetId = data.noteId || notesStore.activeNoteId;
-        const { note } = findNoteAndGroup(targetId);
+        const { note } = findNoteAndGroup(notesStore, targetId);
         const text = typeof data.content === 'string' ? data.content : '';
         if (note) {
           note.content = text;
@@ -574,7 +682,7 @@ wss.on('connection', (ws, req) => {
             noteId: note.id,
             content: text,
             title: note.title
-          }, ws);
+          }, ws, ws.userId);
         }
       }
     } catch (e) {}

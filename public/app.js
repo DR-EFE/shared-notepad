@@ -6,6 +6,7 @@ let reconnectTimer = null;
 let isReceivingRemoteUpdate = false;
 let autoSaveTimer = null;
 let titleSaveTimer = null;
+let markdownPreviewMode = false;
 
 // Estructura de notas y grupos
 let notesStore = {
@@ -58,6 +59,8 @@ const groupsListEl = document.getElementById('groups-list');
 const activeGroupLabel = document.getElementById('active-group-label');
 const activeNoteTitleInput = document.getElementById('active-note-title');
 const noteTextarea = document.getElementById('note-textarea');
+const markdownPreview = document.getElementById('markdown-preview');
+const markdownPreviewBtn = document.getElementById('btn-markdown-preview');
 const charCount = document.getElementById('char-count');
 const lineCount = document.getElementById('line-count');
 const saveStatus = document.getElementById('save-status');
@@ -230,6 +233,7 @@ async function initApp() {
 function showLogin() {
   loginScreen.classList.remove('hidden');
   appScreen.classList.add('hidden');
+  setMarkdownPreviewMode(false);
   renderUserSelector();
 }
 
@@ -329,6 +333,7 @@ function handleRemoteNoteUpdate(data) {
       const end = noteTextarea.selectionEnd;
       noteTextarea.value = data.content;
       updateNoteStats();
+      updateMarkdownPreview();
       try {
         noteTextarea.setSelectionRange(start, end);
       } catch (e) {}
@@ -460,12 +465,13 @@ function selectNote(noteId) {
 
   // Asignar en editor
   isReceivingRemoteUpdate = true;
-  activeNoteTitleInput.value = note.title || 'Nota sin título';
+  activeNoteTitleInput.value = note.title || '';
   noteTextarea.value = note.content || '';
   isReceivingRemoteUpdate = false;
 
   updateEditorHeader({ note, group });
   updateNoteStats();
+  updateMarkdownPreview();
   renderSidebar(sidebarSearchInput.value);
 }
 
@@ -482,6 +488,7 @@ function selectFirstAvailableNote() {
   activeNoteTitleInput.value = '';
   noteTextarea.value = '';
   updateNoteStats();
+  updateMarkdownPreview();
   renderSidebar();
 }
 
@@ -500,6 +507,171 @@ function updateNoteStats() {
   lineCount.textContent = `${lines} líneas`;
 }
 
+function safeMarkdownUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  return /^(https?:\/\/|mailto:|\/|#)/i.test(url) ? url : '';
+}
+
+function renderMarkdownInline(value) {
+  const placeholders = [];
+  const hold = (html) => {
+    const key = `\u0000${placeholders.length}\u0000`;
+    placeholders.push(html);
+    return key;
+  };
+
+  let source = String(value || '');
+  source = source.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${escapeHtml(code)}</code>`));
+  source = source.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, rawUrl, title) => {
+    const url = safeMarkdownUrl(rawUrl);
+    if (!url) return escapeHtml(alt);
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return hold(`<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}"${titleAttr} loading="lazy">`);
+  });
+  source = source.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, rawUrl) => {
+    const url = safeMarkdownUrl(rawUrl);
+    if (!url) return escapeHtml(label);
+    return hold(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
+  });
+
+  let html = escapeHtml(source);
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+  html = html.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  html = html.replace(/(^|[^\w])_([^_\n]+)_/g, '$1<em>$2</em>');
+  html = html.replace(/\n/g, '<br>');
+  return html.replace(/\u0000(\d+)\u0000/g, (_, index) => placeholders[Number(index)] || '');
+}
+
+function renderMarkdown(markdown) {
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let paragraph = [];
+  let quote = [];
+  let listType = null;
+  let listItems = [];
+  let codeLines = [];
+  let codeLanguage = '';
+  let inCode = false;
+
+  const flushParagraph = () => {
+    if (paragraph.length > 0) {
+      blocks.push(`<p>${renderMarkdownInline(paragraph.join('\n'))}</p>`);
+      paragraph = [];
+    }
+  };
+  const flushQuote = () => {
+    if (quote.length > 0) {
+      blocks.push(`<blockquote>${renderMarkdownInline(quote.join('\n'))}</blockquote>`);
+      quote = [];
+    }
+  };
+  const flushList = () => {
+    if (listItems.length > 0) {
+      const tag = listType === 'ordered' ? 'ol' : 'ul';
+      blocks.push(`<${tag}>${listItems.map(item => `<li>${renderMarkdownInline(item)}</li>`).join('')}</${tag}>`);
+      listItems = [];
+      listType = null;
+    }
+  };
+  const flushTextBlocks = () => {
+    flushParagraph();
+    flushQuote();
+    flushList();
+  };
+
+  for (const line of lines) {
+    if (inCode) {
+      if (/^\s*```/.test(line)) {
+        const languageClass = codeLanguage ? ` class="language-${escapeHtml(codeLanguage)}"` : '';
+        blocks.push(`<pre><code${languageClass}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        codeLines = [];
+        codeLanguage = '';
+        inCode = false;
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+
+    const fence = line.match(/^\s*```\s*([\w+-]*)\s*$/);
+    if (fence) {
+      flushTextBlocks();
+      inCode = true;
+      codeLanguage = fence[1] || '';
+      continue;
+    }
+
+    if (!line.trim()) {
+      flushTextBlocks();
+      continue;
+    }
+
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      flushTextBlocks();
+      const level = heading[1].length;
+      blocks.push(`<h${level}>${renderMarkdownInline(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      flushTextBlocks();
+      blocks.push('<hr>');
+      continue;
+    }
+
+    const quoteLine = line.match(/^\s{0,3}>\s?(.*)$/);
+    if (quoteLine) {
+      flushParagraph();
+      flushList();
+      quote.push(quoteLine[1]);
+      continue;
+    }
+    if (quote.length > 0) flushQuote();
+
+    const unordered = line.match(/^\s{0,3}[-+*]\s+(.+)$/);
+    const ordered = line.match(/^\s{0,3}\d+[.)]\s+(.+)$/);
+    if (unordered || ordered) {
+      flushParagraph();
+      const nextType = unordered ? 'unordered' : 'ordered';
+      if (listType && listType !== nextType) flushList();
+      listType = nextType;
+      listItems.push((unordered || ordered)[1]);
+      continue;
+    }
+    flushList();
+    paragraph.push(line);
+  }
+
+  if (inCode) {
+    const languageClass = codeLanguage ? ` class="language-${escapeHtml(codeLanguage)}"` : '';
+    blocks.push(`<pre><code${languageClass}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+  }
+  flushTextBlocks();
+  return blocks.join('') || '<p class="markdown-empty">La vista previa aparecerá aquí.</p>';
+}
+
+function updateMarkdownPreview() {
+  if (markdownPreview) {
+    markdownPreview.innerHTML = renderMarkdown(noteTextarea.value);
+  }
+}
+
+function setMarkdownPreviewMode(enabled) {
+  markdownPreviewMode = enabled;
+  noteTextarea.classList.toggle('hidden', enabled);
+  markdownPreview.classList.toggle('hidden', !enabled);
+  markdownPreviewBtn.textContent = enabled ? 'Editar' : 'Vista previa';
+  markdownPreviewBtn.title = enabled ? 'Volver al editor Markdown' : 'Ver la nota renderizada como Markdown';
+  if (enabled) updateMarkdownPreview();
+}
+
+markdownPreviewBtn.addEventListener('click', () => {
+  setMarkdownPreviewMode(!markdownPreviewMode);
+});
+
 function setSaveStatus(text, statusClass) {
   saveStatus.textContent = text;
   saveStatus.className = 'status-indicator ' + (statusClass || '');
@@ -514,6 +686,7 @@ noteTextarea.addEventListener('input', () => {
   activeNote.content = noteTextarea.value;
   activeNote.updatedAt = Date.now();
   updateNoteStats();
+  updateMarkdownPreview();
   setSaveStatus('Sincronizando...', 'saving');
 
   // Enviar cambio al instante por WebSocket
@@ -600,11 +773,22 @@ noteTextarea.addEventListener('keydown', (e) => {
 });
 
 // Guardado del título de la nota con debounce
+activeNoteTitleInput.addEventListener('focus', () => {
+  activeNoteTitleInput.select();
+});
+
+activeNoteTitleInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    activeNoteTitleInput.blur();
+  }
+});
+
 activeNoteTitleInput.addEventListener('input', () => {
   const activeNote = getActiveNote();
   if (!activeNote) return;
 
-  const newTitle = activeNoteTitleInput.value.trim() || 'Nota sin título';
+  const newTitle = activeNoteTitleInput.value.trim();
   activeNote.title = newTitle;
   renderSidebar(sidebarSearchInput.value);
 
@@ -795,6 +979,10 @@ sidebarSearchInput.addEventListener('input', (e) => {
 });
 
 // Renderizado del Sidebar
+function getNoteDisplayTitle(note) {
+  return (note && typeof note.title === 'string' && note.title.trim()) ? note.title.trim() : 'Nota sin título';
+}
+
 function renderSidebar(filterQuery = '') {
   groupsListEl.innerHTML = '';
 
@@ -815,7 +1003,7 @@ function renderSidebar(filterQuery = '') {
       const groupMatches = group.name.toLowerCase().includes(filterQuery);
       if (!groupMatches) {
         visibleNotes = group.notes.filter(n => 
-          n.title.toLowerCase().includes(filterQuery) || 
+          (n.title || '').toLowerCase().includes(filterQuery) ||
           (n.content && n.content.toLowerCase().includes(filterQuery))
         );
         if (visibleNotes.length === 0) return; // ocultar grupo entero si nada coincide
@@ -890,12 +1078,13 @@ function renderSidebar(filterQuery = '') {
     } else {
       visibleNotes.forEach(note => {
         const isNoteActive = note.id === notesStore.activeNoteId;
+        const displayTitle = escapeHtml(getNoteDisplayTitle(note));
         const noteEl = document.createElement('div');
         noteEl.className = `note-item ${isNoteActive ? 'active' : ''}`;
         noteEl.innerHTML = `
           <div class="note-item-left">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-            <span class="note-item-title" title="${note.title}">${note.title}</span>
+             <span class="note-item-title" title="${displayTitle}">${displayTitle}</span>
           </div>
           <div class="note-item-actions" onclick="event.stopPropagation()">
             <button class="btn-icon-subtle btn-delete-danger btn-delete-note-item" title="Eliminar página">
@@ -928,7 +1117,7 @@ async function createNewNoteInGroup(groupId) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        title: 'Nueva Página',
+        title: '',
         content: ''
       })
     });
@@ -999,7 +1188,7 @@ function renderSectionsPanel(filterQuery = '') {
       const groupMatches = group.name.toLowerCase().includes(filterQuery);
       if (!groupMatches) {
         visibleNotes = group.notes.filter(n => 
-          n.title.toLowerCase().includes(filterQuery) || 
+          (n.title || '').toLowerCase().includes(filterQuery) ||
           (n.content && n.content.toLowerCase().includes(filterQuery))
         );
         if (visibleNotes.length === 0) return;
@@ -1065,12 +1254,13 @@ function renderSectionsPanel(filterQuery = '') {
       visibleNotes.forEach(note => {
         const noteCard = document.createElement('div');
         noteCard.className = 'panel-note-card';
+        const displayTitle = escapeHtml(getNoteDisplayTitle(note));
         const dateStr = note.updatedAt ? new Date(note.updatedAt).toLocaleString() : 'Reciente';
         const previewText = note.content ? note.content.slice(0, 180) : '(Nota vacía)';
 
         noteCard.innerHTML = `
           <div class="panel-note-header">
-            <span class="panel-note-title" title="${note.title}">${note.title}</span>
+             <span class="panel-note-title" title="${displayTitle}">${displayTitle}</span>
             <button class="btn-icon-subtle btn-delete-danger btn-delete-panel-note" title="Eliminar nota" onclick="event.stopPropagation()">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
@@ -1108,7 +1298,7 @@ function escapeHtml(text) {
     '"': '&quot;',
     "'": '&#039;'
   };
-  return text.replace(/[&<>"']/g, m => map[m]);
+  return String(text ?? '').replace(/[&<>"']/g, m => map[m]);
 }
 
 // ============================================================

@@ -18,7 +18,8 @@ Node.js / Express (127.0.0.1:3000)
    |
    +-- public/                 Interfaz web
    +-- storage/note.txt        Nota persistente
-   +-- storage/uploads/        Archivos subidos
+   +-- storage/uploads/<usuario>/  Archivos separados por usuario
+   +-- storage/notes_data_by_user.json  Notas separadas por usuario
 ```
 
 El servidor está en `192.168.0.62`, con Debian 13, y la aplicación está instalada en:
@@ -82,11 +83,11 @@ cd C:\Users\pipe6\Documents\shared-notepad
 
 El script:
 
-1. Copia `package.json`, `package-lock.json` y `server.js`.
+1. Copia `package.json`, `package-lock.json`, `server.js` y el `.env` local, reemplazando la configuración del servidor.
 2. Copia el contenido de `public/`.
 3. Copia los archivos de despliegue.
 4. Ejecuta `npm ci --omit=dev` en Debian.
-5. Conserva el `.env` existente del servidor.
+5. Ajusta los permisos del `.env` subido.
 6. Ajusta permisos para `www-data`.
 7. Reinicia `shared-notepad`.
 8. Comprueba `/health`.
@@ -97,7 +98,7 @@ Para otro servidor o ruta:
 .\deploy\publish.ps1 -Server root@OTRA_IP -RemotePath /var/www/otra-app
 ```
 
-El script no copia `.env`, `storage/` ni `node_modules/`. Esto es intencional: las credenciales y los datos de usuarios deben permanecer en el servidor.
+El script no copia `storage/` ni `node_modules/`. El `.env` se copia de forma intencional para permitir actualizar la configuración; sigue excluido de Git mediante `.gitignore` y nunca debe publicarse en GitHub.
 
 ## Publicar manualmente desde Debian
 
@@ -144,9 +145,14 @@ No subir `.env` a GitHub ni compartirlo. Si se cambia `PORT`, también debe camb
 La aplicación no usa base de datos:
 
 ```text
-/var/www/shared-notepad/storage/note.txt
-/var/www/shared-notepad/storage/uploads/
+/var/www/shared-notepad/storage/notes_data_by_user.json
+/var/www/shared-notepad/storage/uploads/invitado/
+/var/www/shared-notepad/storage/uploads/efe/
+/var/www/shared-notepad/storage/uploads/casa/
+/var/www/shared-notepad/storage/uploads/chamba/
 ```
+
+Cada perfil tiene sus propios grupos, notas y archivos. Los datos antiguos que estaban mezclados se migran al perfil `Invitado` para conservarlos.
 
 Antes de migrar o reinstalar, hacer una copia:
 
