@@ -133,11 +133,24 @@ function handleUnauthorized() {
   token = null;
   localStorage.removeItem('notepad_token');
   localStorage.removeItem('notepad_remember_profile');
+  localStorage.removeItem('notepad_userId');
   sessionStorage.removeItem('notepad_token');
   if (socket) {
-    socket.close();
+    try { socket.close(); } catch (e) {}
     socket = null;
   }
+  clearTimeout(reconnectTimer);
+  clearTimeout(autoSaveTimer);
+  clearTimeout(titleSaveTimer);
+  notesStore = { groups: [], activeNoteId: null };
+  if (noteTextarea) noteTextarea.value = '';
+  if (activeNoteTitleInput) activeNoteTitleInput.value = '';
+  if (groupsListEl) groupsListEl.innerHTML = '';
+  if (panelSectionsGrid) panelSectionsGrid.innerHTML = '';
+  if (filesList) filesList.innerHTML = '';
+  if (filesBadge) filesBadge.textContent = '0';
+  if (charCount) charCount.textContent = '0 caracteres';
+  if (lineCount) lineCount.textContent = '0 lÃ­neas';
   appScreen.classList.add('hidden');
   loginScreen.classList.remove('hidden');
   passwordInput.value = '';
@@ -229,7 +242,7 @@ async function initApp() {
         selectedUser = data.userId;
         localStorage.setItem('notepad_last_user', data.userId);
       }
-      showApp(data.username);
+      showApp(data.username, data.userId);
     } else {
       handleUnauthorized();
     }
@@ -248,7 +261,7 @@ function showLogin() {
   renderUserSelector();
 }
 
-function showApp(username) {
+function showApp(username, userId) {
   loginScreen.classList.add('hidden');
   appScreen.classList.remove('hidden');
 
@@ -256,10 +269,17 @@ function showApp(username) {
     currentUsername = username;
     localStorage.setItem('notepad_username', username);
   }
+  if (userId) {
+    localStorage.setItem('notepad_userId', userId);
+  }
   if (userChipName) {
     userChipName.textContent = currentUsername;
   }
 
+  notesStore = { groups: [], activeNoteId: null };
+  if (groupsListEl) groupsListEl.innerHTML = '';
+  if (panelSectionsGrid) panelSectionsGrid.innerHTML = '';
+  if (filesList) filesList.innerHTML = '';
   loadNotesData();
   loadFiles();
   connectWebSocket();
@@ -387,7 +407,7 @@ loginForm.addEventListener('submit', async (e) => {
         localStorage.removeItem('notepad_token');
         localStorage.removeItem('notepad_remember_profile');
       }
-      showApp(data.username || selectedUser);
+      showApp(data.username || selectedUser, data.userId || selectedUser);
     } else {
       loginError.textContent = data.error || 'Contraseña incorrecta';
     }

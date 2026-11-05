@@ -298,7 +298,7 @@ app.post('/api/login', (req, res) => {
   // 1. Perfil Invitado: no requiere contraseña
   if (userKey === 'invitado') {
     const token = jwt.sign({ auth: true, userId: 'invitado', username: 'Invitado', role: 'guest' }, APP_SECRET, { expiresIn: '30d' });
-    return res.json({ token, username: 'Invitado' });
+    return res.json({ token, username: 'Invitado', userId: 'invitado' });
   }
 
   // 2. Perfiles con contraseña definida en .env
@@ -314,13 +314,13 @@ app.post('/api/login', (req, res) => {
       return res.status(401).json({ error: `Contraseña incorrecta para el usuario ${target.name}` });
     }
     const token = jwt.sign({ auth: true, userId: target.id, username: target.name, role: 'user' }, APP_SECRET, { expiresIn: '30d' });
-    return res.json({ token, username: target.name });
+    return res.json({ token, username: target.name, userId: target.id });
   }
 
   // 3. Fallback de contraseña maestra general si no se envía usuario
   if (!userKey && password && password === APP_PASSWORD) {
     const token = jwt.sign({ auth: true, userId: 'usuario', username: 'Usuario', role: 'admin' }, APP_SECRET, { expiresIn: '30d' });
-    return res.json({ token, username: 'Usuario' });
+    return res.json({ token, username: 'Usuario', userId: 'usuario' });
   }
 
   return res.status(400).json({ error: 'Por favor selecciona un usuario válido' });
