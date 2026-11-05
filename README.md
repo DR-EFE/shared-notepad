@@ -7,6 +7,7 @@ Aplicación web ligera para compartir notas y archivos entre máquinas remotas d
 ## Características
 
 - **Organización por Grupos y Páginas de Notas**: sidebar lateral para crear grupos personalizados (por ejemplo, *Trabajo*, *Personal*, *Código*) y cuantas páginas de notas necesites dentro de cada grupo.
+- **Tablero Kanban para Tareas**: organiza tus tareas pendientes visualmente en columnas (*Por hacer*, *En progreso*, *Completadas*), con arrastrar y soltar (drag & drop), prioridades visuales (Alta, Media, Baja), fecha límite y sincronización en tiempo real.
 - **Panel de Secciones ("Muro de Notas")**: vista panorámica donde todas las notas aparecen divididas y agrupadas por sección con buscador global y acceso rápido.
 - **Persistencia en archivos JSON/locales**: datos estructurados y persistentes en `storage/notes_data.json` y `storage/uploads/`, con migración transparente de notas previas.
 - **Sincronización en tiempo real (WebSockets)**: cada tecla pulsada, nota creada o archivo subido se refleja de inmediato en todas las pantallas abiertas, sin necesidad de recargar la página.

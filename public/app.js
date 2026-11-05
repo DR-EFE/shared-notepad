@@ -45,9 +45,11 @@ let currentUsername = localStorage.getItem('notepad_username') || 'Invitado';
 // Pestañas de navegación
 const tabNoteBtn = document.getElementById('tab-note-btn');
 const tabPanelBtn = document.getElementById('tab-panel-btn');
+const tabKanbanBtn = document.getElementById('tab-kanban-btn');
 const tabFilesBtn = document.getElementById('tab-files-btn');
 const sectionNote = document.getElementById('section-note');
 const sectionPanel = document.getElementById('section-panel');
+const sectionKanban = document.getElementById('section-kanban');
 const sectionFiles = document.getElementById('section-files');
 
 // Elementos del Editor de Notas
@@ -100,6 +102,39 @@ const groupNameInput = document.getElementById('group-name-input');
 const btnCloseGroupModal = document.getElementById('btn-close-group-modal');
 const btnCancelGroupModal = document.getElementById('btn-cancel-group-modal');
 let groupModalContext = { mode: 'create', groupId: null };
+
+// Elementos del Tablero Kanban
+const kanbanBadge = document.getElementById('kanban-badge');
+const kanbanStatTotal = document.getElementById('kanban-stat-total');
+const kanbanStatTodo = document.getElementById('kanban-stat-todo');
+const kanbanStatProgress = document.getElementById('kanban-stat-progress');
+const kanbanStatDone = document.getElementById('kanban-stat-done');
+const kanbanSearchInput = document.getElementById('kanban-search-input');
+const kanbanPriorityFilter = document.getElementById('kanban-priority-filter');
+const btnKanbanAddTask = document.getElementById('btn-kanban-add-task');
+
+const columnCardsTodo = document.getElementById('column-cards-todo');
+const columnCardsProgress = document.getElementById('column-cards-progress');
+const columnCardsDone = document.getElementById('column-cards-done');
+const badgeTodoCount = document.getElementById('badge-todo-count');
+const badgeProgressCount = document.getElementById('badge-progress-count');
+const badgeDoneCount = document.getElementById('badge-done-count');
+
+// Modal de Tareas Kanban
+const taskModal = document.getElementById('task-modal');
+const modalTaskTitle = document.getElementById('modal-task-title');
+const taskForm = document.getElementById('task-form');
+const taskTitleInput = document.getElementById('task-title-input');
+const taskDescInput = document.getElementById('task-desc-input');
+const taskColumnSelect = document.getElementById('task-column-select');
+const taskPrioritySelect = document.getElementById('task-priority-select');
+const taskDueDateInput = document.getElementById('task-due-date-input');
+const btnCloseTaskModal = document.getElementById('btn-close-task-modal');
+const btnCancelTaskModal = document.getElementById('btn-cancel-task-modal');
+
+let kanbanTasks = [];
+let taskModalContext = { mode: 'create', taskId: null };
+let draggedTaskId = null;
 
 // Toast
 const toastEl = document.getElementById('toast');
@@ -277,10 +312,12 @@ function showApp(username, userId) {
   }
 
   notesStore = { groups: [], activeNoteId: null };
+  kanbanTasks = [];
   if (groupsListEl) groupsListEl.innerHTML = '';
   if (panelSectionsGrid) panelSectionsGrid.innerHTML = '';
   if (filesList) filesList.innerHTML = '';
   loadNotesData();
+  loadKanbanData();
   loadFiles();
   connectWebSocket();
 }
@@ -321,6 +358,12 @@ function connectWebSocket() {
           }
         } else if (data.type === 'files_update') {
           loadFiles();
+        } else if (data.type === 'kanban_update') {
+          kanbanTasks = data.tasks || [];
+          updateKanbanStats();
+          if (currentTab === 'kanban') {
+            renderKanbanBoard();
+          }
         }
       } catch (err) {}
     };
@@ -429,17 +472,21 @@ function switchTab(tab) {
   // Botones
   tabNoteBtn.classList.toggle('active', tab === 'note');
   tabPanelBtn.classList.toggle('active', tab === 'panel');
+  tabKanbanBtn.classList.toggle('active', tab === 'kanban');
   tabFilesBtn.classList.toggle('active', tab === 'files');
 
   // Secciones
   sectionNote.classList.toggle('active', tab === 'note');
   sectionPanel.classList.toggle('active', tab === 'panel');
+  sectionKanban.classList.toggle('active', tab === 'kanban');
   sectionFiles.classList.toggle('active', tab === 'files');
 
   if (tab === 'note') {
     noteTextarea.focus();
   } else if (tab === 'panel') {
     renderSectionsPanel(panelSearchInput.value);
+  } else if (tab === 'kanban') {
+    renderKanbanBoard();
   } else if (tab === 'files') {
     loadFiles();
   }
@@ -920,17 +967,21 @@ btnExportTxt.addEventListener('click', () => {
   showToast('Nota exportada como archivo de texto (.txt)');
 });
 
-// Exportar Respaldo Total de todas las notas y grupos (.json)
+// Exportar Respaldo Total de todas las notas, grupos y tareas kanban (.json)
 btnExportBackup.addEventListener('click', () => {
-  if (!notesStore.groups || notesStore.groups.length === 0) {
-    showToast('No hay notas para respaldar');
+  if ((!notesStore.groups || notesStore.groups.length === 0) && (!kanbanTasks || kanbanTasks.length === 0)) {
+    showToast('No hay datos para respaldar');
     return;
   }
   const now = new Date();
   const timestamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  const jsonContent = JSON.stringify(notesStore, null, 2);
-  downloadTextFile(`respaldo_notas_${timestamp}.json`, jsonContent, 'application/json;charset=utf-8');
-  showToast('Copia de seguridad completa descargada');
+  const backupData = {
+    ...notesStore,
+    kanbanTasks: kanbanTasks || []
+  };
+  const jsonContent = JSON.stringify(backupData, null, 2);
+  downloadTextFile(`respaldo_completo_${timestamp}.json`, jsonContent, 'application/json;charset=utf-8');
+  showToast('Copia de seguridad completa (notas + tareas) descargada');
 });
 
 // Restaurar Respaldo (.json)
@@ -952,7 +1003,10 @@ backupFileInput.addEventListener('change', (e) => {
       }
 
       const totalNotes = parsedData.groups.reduce((acc, g) => acc + (g.notes ? g.notes.length : 0), 0);
-      if (confirm(`¿Restaurar respaldo con ${parsedData.groups.length} grupo(s) y ${totalNotes} nota(s)? Esto actualizará las notas actuales.`)) {
+      const kanbanCount = Array.isArray(parsedData.kanbanTasks) ? parsedData.kanbanTasks.length : 0;
+      const kanbanMsg = kanbanCount > 0 ? ` y ${kanbanCount} tarea(s) Kanban` : '';
+
+      if (confirm(`¿Restaurar respaldo con ${parsedData.groups.length} grupo(s), ${totalNotes} nota(s)${kanbanMsg}? Esto actualizará los datos actuales.`)) {
         const res = await apiFetch('/api/restore-backup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -960,8 +1014,14 @@ backupFileInput.addEventListener('change', (e) => {
         });
         if (res.ok) {
           notesStore = parsedData;
+          if (Array.isArray(parsedData.kanbanTasks)) {
+            kanbanTasks = parsedData.kanbanTasks;
+            renderKanbanBoard();
+            updateKanbanStats();
+          }
           showToast('Copia de seguridad restaurada con éxito');
           loadNotesData();
+          loadKanbanData();
         } else {
           showToast('Error al restaurar respaldo en el servidor');
         }
@@ -1674,6 +1734,510 @@ fileInput.addEventListener('change', (e) => {
   uploadFiles(e.target.files);
   fileInput.value = '';
 });
+
+// ============================================================
+// GESTIÓN DEL TABLERO KANBAN DE TAREAS
+// ============================================================
+
+async function loadKanbanData() {
+  try {
+    const res = await apiFetch('/api/kanban');
+    if (!res.ok) return;
+    const data = await res.json();
+    kanbanTasks = Array.isArray(data.tasks) ? data.tasks : [];
+    updateKanbanStats();
+    if (currentTab === 'kanban') {
+      renderKanbanBoard();
+    }
+  } catch (err) {
+    console.error('Error al cargar tareas kanban:', err);
+  }
+}
+
+function updateKanbanStats() {
+  const total = kanbanTasks.length;
+  const todoCount = kanbanTasks.filter(t => t.columnId === 'todo').length;
+  const progressCount = kanbanTasks.filter(t => t.columnId === 'in_progress').length;
+  const doneCount = kanbanTasks.filter(t => t.columnId === 'done').length;
+
+  if (kanbanStatTotal) kanbanStatTotal.textContent = total;
+  if (kanbanStatTodo) kanbanStatTodo.textContent = todoCount;
+  if (kanbanStatProgress) kanbanStatProgress.textContent = progressCount;
+  if (kanbanStatDone) kanbanStatDone.textContent = doneCount;
+
+  if (kanbanBadge) {
+    // Mostrar en el badge las tareas activas (pendientes + en progreso)
+    const activeTasks = todoCount + progressCount;
+    kanbanBadge.textContent = activeTasks;
+    kanbanBadge.style.display = activeTasks > 0 ? 'inline-flex' : 'none';
+  }
+
+  if (badgeTodoCount) badgeTodoCount.textContent = todoCount;
+  if (badgeProgressCount) badgeProgressCount.textContent = progressCount;
+  if (badgeDoneCount) badgeDoneCount.textContent = doneCount;
+}
+
+function formatTaskDueDate(dateStr) {
+  if (!dateStr) return null;
+  try {
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return null;
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10) - 1;
+    const day = parseInt(parts[2], 10);
+    const date = new Date(year, month, day);
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const isOverdue = date < today;
+    const isToday = date.getTime() === today.getTime();
+
+    const monthNames = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    const formatted = `${day} ${monthNames[month]}`;
+
+    return { formatted, isOverdue, isToday };
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderKanbanBoard() {
+  if (!columnCardsTodo || !columnCardsProgress || !columnCardsDone) return;
+
+  const query = (kanbanSearchInput ? kanbanSearchInput.value : '').toLowerCase().trim();
+  const priorityFilter = kanbanPriorityFilter ? kanbanPriorityFilter.value : 'all';
+
+  updateKanbanStats();
+
+  const columns = [
+    { id: 'todo', container: columnCardsTodo },
+    { id: 'in_progress', container: columnCardsProgress },
+    { id: 'done', container: columnCardsDone }
+  ];
+
+  columns.forEach(({ id, container }) => {
+    container.innerHTML = '';
+
+    const columnTasks = kanbanTasks.filter(task => {
+      if (task.columnId !== id) return false;
+      if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+      if (query) {
+        const titleMatch = (task.title || '').toLowerCase().includes(query);
+        const descMatch = (task.description || '').toLowerCase().includes(query);
+        if (!titleMatch && !descMatch) return false;
+      }
+      return true;
+    });
+
+    if (columnTasks.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'kanban-empty-column';
+      emptyEl.innerHTML = `
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="10"></circle><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+        <span>No hay tareas en esta columna</span>
+      `;
+      container.appendChild(emptyEl);
+      return;
+    }
+
+    columnTasks.forEach(task => {
+      const card = createKanbanCardElement(task);
+      container.appendChild(card);
+    });
+  });
+}
+
+function createKanbanCardElement(task) {
+  const card = document.createElement('div');
+  card.className = `kanban-card ${task.columnId === 'done' ? 'card-done' : ''}`;
+  card.setAttribute('draggable', 'true');
+  card.dataset.taskId = task.id;
+
+  // Etiqueta de prioridad
+  const priorityLabels = {
+    alta: 'Alta',
+    media: 'Media',
+    baja: 'Baja'
+  };
+  const priorityIcons = {
+    alta: '🔴',
+    media: '🟡',
+    baja: '🟢'
+  };
+  const priorityClass = `tag-priority-${task.priority || 'media'}`;
+  const priorityText = `${priorityIcons[task.priority || 'media']} ${priorityLabels[task.priority || 'media']}`;
+
+  // Formato de fecha límite
+  const dueInfo = formatTaskDueDate(task.dueDate);
+  let dueHtml = '';
+  if (dueInfo) {
+    const dueClass = dueInfo.isOverdue ? 'is-overdue' : (dueInfo.isToday ? 'is-today' : '');
+    const dueTitle = dueInfo.isOverdue ? 'Tarea vencida' : (dueInfo.isToday ? 'Vence hoy' : 'Fecha límite');
+    dueHtml = `
+      <div class="card-due-date ${dueClass}" title="${dueTitle}">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        <span>${dueInfo.formatted}</span>
+      </div>
+    `;
+  }
+
+  // Botones de movimiento entre columnas
+  let moveButtonsHtml = '';
+  if (task.columnId === 'todo') {
+    moveButtonsHtml = `
+      <button class="btn-card-action btn-move-next" title="Mover a En progreso">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+    `;
+  } else if (task.columnId === 'in_progress') {
+    moveButtonsHtml = `
+      <button class="btn-card-action btn-move-prev" title="Mover a Por hacer">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <button class="btn-card-action btn-move-next" title="Mover a Completadas">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+    `;
+  } else if (task.columnId === 'done') {
+    moveButtonsHtml = `
+      <button class="btn-card-action btn-move-prev" title="Mover a En progreso">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+    `;
+  }
+
+  const isChecked = task.columnId === 'done';
+  const checkIcon = isChecked
+    ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"></polyline></svg>`
+    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle></svg>`;
+
+  card.innerHTML = `
+    <div class="card-top-row">
+      <span class="card-priority-tag ${priorityClass}">${priorityText}</span>
+      <div class="card-actions-row">
+        <button class="btn-card-action btn-card-check ${isChecked ? 'is-checked' : ''}" title="${isChecked ? 'Marcar como pendiente' : 'Marcar como completada'}">
+          ${checkIcon}
+        </button>
+        <button class="btn-card-action btn-card-edit" title="Editar tarea">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+        </button>
+        <button class="btn-card-action btn-card-delete" title="Eliminar tarea">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+        </button>
+      </div>
+    </div>
+    <div class="card-title">${escapeHtml(task.title || '')}</div>
+    ${task.description ? `<div class="card-description">${escapeHtml(task.description)}</div>` : ''}
+    <div class="card-meta">
+      ${dueHtml || '<span></span>'}
+      <div class="card-actions-row">
+        ${moveButtonsHtml}
+      </div>
+    </div>
+  `;
+
+  // Drag events
+  card.addEventListener('dragstart', (e) => {
+    draggedTaskId = task.id;
+    card.classList.add('is-dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', task.id);
+  });
+
+  card.addEventListener('dragend', () => {
+    draggedTaskId = null;
+    card.classList.remove('is-dragging');
+    document.querySelectorAll('.kanban-cards-list').forEach(col => col.classList.remove('drag-over'));
+  });
+
+  // Action listeners
+  const btnCheck = card.querySelector('.btn-card-check');
+  if (btnCheck) {
+    btnCheck.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleTaskComplete(task.id);
+    });
+  }
+
+  const btnEdit = card.querySelector('.btn-card-edit');
+  if (btnEdit) {
+    btnEdit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openTaskModal('edit', task);
+    });
+  }
+
+  const btnDelete = card.querySelector('.btn-card-delete');
+  if (btnDelete) {
+    btnDelete.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteTaskConfirm(task.id, task.title);
+    });
+  }
+
+  const btnMovePrev = card.querySelector('.btn-move-prev');
+  if (btnMovePrev) {
+    btnMovePrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const prevCol = task.columnId === 'done' ? 'in_progress' : 'todo';
+      moveTaskToColumn(task.id, prevCol);
+    });
+  }
+
+  const btnMoveNext = card.querySelector('.btn-move-next');
+  if (btnMoveNext) {
+    btnMoveNext.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextCol = task.columnId === 'todo' ? 'in_progress' : 'done';
+      moveTaskToColumn(task.id, nextCol);
+    });
+  }
+
+  // Doble clic en la tarjeta para editar rápidamente
+  card.addEventListener('dblclick', () => {
+    openTaskModal('edit', task);
+  });
+
+  return card;
+}
+
+// Configuración de Zonas de Soltado Drag & Drop
+function setupKanbanDropZones() {
+  const columns = [
+    { el: columnCardsTodo, id: 'todo' },
+    { el: columnCardsProgress, id: 'in_progress' },
+    { el: columnCardsDone, id: 'done' }
+  ];
+
+  columns.forEach(({ el, id }) => {
+    if (!el) return;
+
+    el.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      el.classList.add('drag-over');
+    });
+
+    el.addEventListener('dragleave', (e) => {
+      // Solo quitar clase si se sale del contenedor real
+      if (!el.contains(e.relatedTarget)) {
+        el.classList.remove('drag-over');
+      }
+    });
+
+    el.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.classList.remove('drag-over');
+      const taskId = e.dataTransfer.getData('text/plain') || draggedTaskId;
+      if (taskId) {
+        moveTaskToColumn(taskId, id);
+      }
+    });
+  });
+}
+
+async function moveTaskToColumn(taskId, targetColumnId) {
+  const task = kanbanTasks.find(t => t.id === taskId);
+  if (!task || task.columnId === targetColumnId) return;
+
+  const previousColumn = task.columnId;
+  task.columnId = targetColumnId;
+  task.updatedAt = Date.now();
+
+  // Actualización optimista instantánea
+  renderKanbanBoard();
+
+  try {
+    const res = await apiFetch('/api/kanban/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId, targetColumnId })
+    });
+    if (!res.ok) {
+      task.columnId = previousColumn;
+      renderKanbanBoard();
+      showToast('Error al mover la tarea');
+    }
+  } catch (err) {
+    task.columnId = previousColumn;
+    renderKanbanBoard();
+    showToast('Error de conexión al mover la tarea');
+  }
+}
+
+async function toggleTaskComplete(taskId) {
+  const task = kanbanTasks.find(t => t.id === taskId);
+  if (!task) return;
+
+  const newColumn = task.columnId === 'done' ? 'todo' : 'done';
+  await moveTaskToColumn(taskId, newColumn);
+  if (newColumn === 'done') {
+    showToast('¡Tarea completada! 🎉');
+  } else {
+    showToast('Tarea marcada como pendiente');
+  }
+}
+
+// Modal de Tarea
+function openTaskModal(mode = 'create', taskOrColumn = null) {
+  taskModalContext.mode = mode;
+
+  if (mode === 'create') {
+    taskModalContext.taskId = null;
+    modalTaskTitle.textContent = 'Nueva Tarea';
+    taskTitleInput.value = '';
+    taskDescInput.value = '';
+    // Si taskOrColumn es un string con columnId ('todo', 'in_progress', 'done')
+    const col = (typeof taskOrColumn === 'string') ? taskOrColumn : 'todo';
+    taskColumnSelect.value = col;
+    taskPrioritySelect.value = 'media';
+    taskDueDateInput.value = '';
+  } else if (mode === 'edit' && taskOrColumn) {
+    taskModalContext.taskId = taskOrColumn.id;
+    modalTaskTitle.textContent = 'Editar Tarea';
+    taskTitleInput.value = taskOrColumn.title || '';
+    taskDescInput.value = taskOrColumn.description || '';
+    taskColumnSelect.value = taskOrColumn.columnId || 'todo';
+    taskPrioritySelect.value = taskOrColumn.priority || 'media';
+    taskDueDateInput.value = taskOrColumn.dueDate || '';
+  }
+
+  taskModal.classList.remove('hidden');
+  taskTitleInput.focus();
+}
+
+function closeTaskModal() {
+  taskModal.classList.add('hidden');
+  taskForm.reset();
+}
+
+taskForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = taskTitleInput.value.trim();
+  if (!title) return;
+
+  const description = taskDescInput.value.trim();
+  const columnId = taskColumnSelect.value;
+  const priority = taskPrioritySelect.value;
+  const dueDate = taskDueDateInput.value;
+
+  closeTaskModal();
+
+  if (taskModalContext.mode === 'create') {
+    // Crear nueva tarea
+    try {
+      const res = await apiFetch('/api/kanban/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, description, columnId, priority, dueDate })
+      });
+      if (res.ok) {
+        const newTask = await res.json();
+        kanbanTasks.push(newTask);
+        renderKanbanBoard();
+        showToast('Tarea creada con éxito');
+      } else {
+        showToast('Error al crear tarea');
+      }
+    } catch (err) {
+      showToast('Error de conexión al crear tarea');
+    }
+  } else if (taskModalContext.mode === 'edit') {
+    // Editar tarea existente
+    const taskId = taskModalContext.taskId;
+    const task = kanbanTasks.find(t => t.id === taskId);
+    if (!task) return;
+
+    try {
+      const res = await apiFetch(`/api/kanban/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, description, columnId, priority, dueDate })
+      });
+      if (res.ok) {
+        const updatedTask = await res.json();
+        const index = kanbanTasks.findIndex(t => t.id === taskId);
+        if (index !== -1) {
+          kanbanTasks[index] = updatedTask;
+        }
+        renderKanbanBoard();
+        showToast('Tarea actualizada');
+      } else {
+        showToast('Error al actualizar tarea');
+      }
+    } catch (err) {
+      showToast('Error de conexión al actualizar tarea');
+    }
+  }
+});
+
+async function deleteTaskConfirm(taskId, title) {
+  if (!confirm(`¿Eliminar la tarea "${title || 'esta tarea'}"?`)) return;
+
+  const prevTasks = [...kanbanTasks];
+  kanbanTasks = kanbanTasks.filter(t => t.id !== taskId);
+  renderKanbanBoard();
+
+  try {
+    const res = await apiFetch(`/api/kanban/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE'
+    });
+    if (res.ok) {
+      showToast('Tarea eliminada');
+    } else {
+      kanbanTasks = prevTasks;
+      renderKanbanBoard();
+      showToast('Error al eliminar tarea');
+    }
+  } catch (err) {
+    kanbanTasks = prevTasks;
+    renderKanbanBoard();
+    showToast('Error de conexión al eliminar tarea');
+  }
+}
+
+// Botones y listeners del Kanban
+if (btnKanbanAddTask) {
+  btnKanbanAddTask.addEventListener('click', () => {
+    openTaskModal('create', 'todo');
+  });
+}
+
+// Botones de añadir tarea directamente desde la cabecera de cada columna
+document.querySelectorAll('.btn-column-add').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const col = btn.getAttribute('data-column') || 'todo';
+    openTaskModal('create', col);
+  });
+});
+
+if (btnCloseTaskModal) {
+  btnCloseTaskModal.addEventListener('click', closeTaskModal);
+}
+if (btnCancelTaskModal) {
+  btnCancelTaskModal.addEventListener('click', closeTaskModal);
+}
+if (taskModal) {
+  taskModal.addEventListener('click', (e) => {
+    if (e.target === taskModal) closeTaskModal();
+  });
+}
+
+if (kanbanSearchInput) {
+  kanbanSearchInput.addEventListener('input', () => {
+    renderKanbanBoard();
+  });
+}
+
+if (kanbanPriorityFilter) {
+  kanbanPriorityFilter.addEventListener('change', () => {
+    renderKanbanBoard();
+  });
+}
+
+// Inicializar zonas drop del Kanban
+setupKanbanDropZones();
 
 // Arrancar comprobación de auth al cargar DOM
 window.addEventListener('DOMContentLoaded', initApp);

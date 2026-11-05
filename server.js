@@ -50,6 +50,7 @@ const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
 const NOTE_FILE = path.join(STORAGE_DIR, 'note.txt');
 const NOTES_DATA_FILE = path.join(STORAGE_DIR, 'notes_data.json');
 const USER_NOTES_DATA_FILE = path.join(STORAGE_DIR, 'notes_data_by_user.json');
+const KANBAN_DATA_FILE = path.join(STORAGE_DIR, 'kanban_data_by_user.json');
 const DEFAULT_USER_ID = 'invitado';
 
 if (!fs.existsSync(STORAGE_DIR)) {
@@ -164,6 +165,74 @@ function persistNotesDataDebounced() {
   saveDebounceTimer = setTimeout(() => {
     fs.writeFile(USER_NOTES_DATA_FILE, JSON.stringify(notesStores, null, 2), 'utf8', (err) => {
       if (err) console.error('[Error] Error al persistir notas por usuario:', err);
+    });
+  }, 250);
+}
+
+// ============================================================
+// GESTIÓN DE TABLERO KANBAN POR USUARIO
+// ============================================================
+function createDefaultKanbanData() {
+  return {
+    tasks: [
+      {
+        id: 'task_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        title: 'Organizar mis tareas pendientes',
+        description: 'Puedes arrastrar esta tarjeta entre columnas, cambiarle la prioridad o editarla.',
+        priority: 'media',
+        columnId: 'todo',
+        dueDate: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      },
+      {
+        id: 'task_' + (Date.now() + 1) + '_' + Math.random().toString(36).substring(2, 6),
+        title: 'Explorar el Bloc de Notas y Tablero',
+        description: 'Todo se sincroniza en tiempo real en todos tus dispositivos.',
+        priority: 'baja',
+        columnId: 'in_progress',
+        dueDate: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      }
+    ]
+  };
+}
+
+function loadKanbanStores() {
+  if (fs.existsSync(KANBAN_DATA_FILE)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(KANBAN_DATA_FILE, 'utf8'));
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        return data;
+      }
+    } catch (e) {
+      console.error('[Aviso] Error al leer kanban_data_by_user.json, regenerando:', e);
+    }
+  }
+  return {};
+}
+
+let kanbanStores = loadKanbanStores();
+
+function getKanbanStoreByUserId(userId) {
+  if (!kanbanStores[userId] || !Array.isArray(kanbanStores[userId].tasks)) {
+    kanbanStores[userId] = createDefaultKanbanData();
+    persistKanbanDataDebounced();
+  }
+  return kanbanStores[userId];
+}
+
+function getKanbanStore(req) {
+  return getKanbanStoreByUserId(getUserId(req.user));
+}
+
+let saveKanbanDebounceTimer = null;
+function persistKanbanDataDebounced() {
+  clearTimeout(saveKanbanDebounceTimer);
+  saveKanbanDebounceTimer = setTimeout(() => {
+    fs.writeFile(KANBAN_DATA_FILE, JSON.stringify(kanbanStores, null, 2), 'utf8', (err) => {
+      if (err) console.error('[Error] Error al persistir tareas kanban por usuario:', err);
     });
   }, 250);
 }
@@ -346,10 +415,17 @@ app.post('/api/restore-backup', (req, res) => {
   if (!data || !Array.isArray(data.groups) || data.groups.length === 0) {
     return res.status(400).json({ error: 'Formato de respaldo no válido o vacío' });
   }
-  notesStores[userId] = data;
+  notesStores[userId] = { groups: data.groups, activeNoteId: data.activeNoteId };
   const notesStore = notesStores[userId];
   persistNotesDataDebounced();
   broadcast({ type: 'notes_data_update', data: notesStore }, null, userId);
+
+  if (Array.isArray(data.kanbanTasks)) {
+    kanbanStores[userId] = { tasks: data.kanbanTasks };
+    persistKanbanDataDebounced();
+    broadcast({ type: 'kanban_update', tasks: kanbanStores[userId].tasks }, null, userId);
+  }
+
   res.json({ success: true, activeNoteId: notesStore.activeNoteId });
 });
 
@@ -534,6 +610,133 @@ app.put('/api/note', (req, res) => {
     return res.json({ success: true });
   }
   res.status(404).json({ error: 'Nota no encontrada' });
+});
+
+// ============================================================
+// ENDPOINTS DE TABLERO KANBAN
+// ============================================================
+
+// GET /api/kanban - Obtener tareas del usuario actual
+app.get('/api/kanban', (req, res) => {
+  const kanbanStore = getKanbanStore(req);
+  res.json({ tasks: kanbanStore.tasks || [] });
+});
+
+// POST /api/kanban/tasks - Crear nueva tarea
+app.post('/api/kanban/tasks', (req, res) => {
+  const kanbanStore = getKanbanStore(req);
+  const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+  if (!title) {
+    return res.status(400).json({ error: 'El título de la tarea es obligatorio' });
+  }
+
+  const allowedColumns = ['todo', 'in_progress', 'done'];
+  const allowedPriorities = ['baja', 'media', 'alta'];
+
+  const columnId = allowedColumns.includes(req.body.columnId) ? req.body.columnId : 'todo';
+  const priority = allowedPriorities.includes(req.body.priority) ? req.body.priority : 'media';
+  const description = typeof req.body.description === 'string' ? req.body.description.trim() : '';
+  const dueDate = typeof req.body.dueDate === 'string' ? req.body.dueDate.trim() : '';
+
+  const newTask = {
+    id: 'task_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    title,
+    description,
+    priority,
+    columnId,
+    dueDate,
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+
+  kanbanStore.tasks.push(newTask);
+  persistKanbanDataDebounced();
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  res.json(newTask);
+});
+
+// PUT /api/kanban/tasks/:id - Modificar tarea (título, descripción, prioridad, columna, fecha límite)
+app.put('/api/kanban/tasks/:id', (req, res) => {
+  const kanbanStore = getKanbanStore(req);
+  const task = kanbanStore.tasks.find(t => t.id === req.params.id);
+  if (!task) {
+    return res.status(404).json({ error: 'Tarea no encontrada' });
+  }
+
+  if (typeof req.body.title === 'string' && req.body.title.trim()) {
+    task.title = req.body.title.trim();
+  }
+  if (typeof req.body.description === 'string') {
+    task.description = req.body.description.trim();
+  }
+  if (['baja', 'media', 'alta'].includes(req.body.priority)) {
+    task.priority = req.body.priority;
+  }
+  if (['todo', 'in_progress', 'done'].includes(req.body.columnId)) {
+    task.columnId = req.body.columnId;
+  }
+  if (typeof req.body.dueDate === 'string') {
+    task.dueDate = req.body.dueDate.trim();
+  }
+
+  task.updatedAt = Date.now();
+  persistKanbanDataDebounced();
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  res.json(task);
+});
+
+// DELETE /api/kanban/tasks/:id - Eliminar tarea
+app.delete('/api/kanban/tasks/:id', (req, res) => {
+  const kanbanStore = getKanbanStore(req);
+  const index = kanbanStore.tasks.findIndex(t => t.id === req.params.id);
+  if (index === -1) {
+    return res.status(404).json({ error: 'Tarea no encontrada' });
+  }
+
+  kanbanStore.tasks.splice(index, 1);
+  persistKanbanDataDebounced();
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  res.json({ success: true });
+});
+
+// POST /api/kanban/reorder - Mover tarea de columna y posición
+app.post('/api/kanban/reorder', (req, res) => {
+  const kanbanStore = getKanbanStore(req);
+  const { taskId, targetColumnId, newIndex } = req.body;
+
+  const taskIndex = kanbanStore.tasks.findIndex(t => t.id === taskId);
+  if (taskIndex === -1) {
+    return res.status(404).json({ error: 'Tarea no encontrada' });
+  }
+
+  if (!['todo', 'in_progress', 'done'].includes(targetColumnId)) {
+    return res.status(400).json({ error: 'Columna objetivo inválida' });
+  }
+
+  const [task] = kanbanStore.tasks.splice(taskIndex, 1);
+  task.columnId = targetColumnId;
+  task.updatedAt = Date.now();
+
+  // Reinsertar en la columna objetivo
+  if (typeof newIndex === 'number' && newIndex >= 0) {
+    const indicesInTarget = [];
+    kanbanStore.tasks.forEach((t, i) => {
+      if (t.columnId === targetColumnId) indicesInTarget.push(i);
+    });
+
+    if (newIndex >= indicesInTarget.length) {
+      kanbanStore.tasks.push(task);
+    } else {
+      const targetPos = indicesInTarget[newIndex];
+      kanbanStore.tasks.splice(targetPos, 0, task);
+    }
+  } else {
+    kanbanStore.tasks.push(task);
+  }
+
+  persistKanbanDataDebounced();
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  res.json({ success: true, tasks: kanbanStore.tasks });
 });
 
 // POST /api/upload - Subir archivos (múltiples permitidos)

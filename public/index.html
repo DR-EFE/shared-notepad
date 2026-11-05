@@ -68,6 +68,10 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
           Panel de Secciones
         </button>
+        <button class="nav-tab" id="tab-kanban-btn" onclick="switchTab('kanban')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"></rect><rect x="10" y="4" width="5" height="11" rx="1.5"></rect><rect x="17" y="4" width="5" height="16" rx="1.5"></rect></svg>
+          Tablero Kanban <span id="kanban-badge" class="badge">0</span>
+        </button>
         <button class="nav-tab" id="tab-files-btn" onclick="switchTab('files')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.48-8.48"></path></svg>
           Archivos <span id="files-badge" class="badge">0</span>
@@ -207,6 +211,108 @@
         </div>
       </section>
 
+      <!-- Sección: Tablero Kanban de Tareas -->
+      <section id="section-kanban" class="view-section">
+        <div class="kanban-container">
+          <div class="kanban-header">
+            <div class="kanban-header-left">
+              <div class="kanban-header-text">
+                <h2>Tablero Kanban</h2>
+                <p>Organiza tus tareas visualmente arrastrándolas entre columnas</p>
+              </div>
+              <div class="kanban-stats-pills">
+                <div class="stat-pill stat-total" title="Total de tareas">
+                  <span class="stat-label">Total</span>
+                  <span id="kanban-stat-total" class="stat-value">0</span>
+                </div>
+                <div class="stat-pill stat-todo" title="Tareas pendientes por hacer">
+                  <span class="stat-dot dot-todo"></span>
+                  <span class="stat-label">Por hacer</span>
+                  <span id="kanban-stat-todo" class="stat-value">0</span>
+                </div>
+                <div class="stat-pill stat-progress" title="Tareas actualmente en progreso">
+                  <span class="stat-dot dot-progress"></span>
+                  <span class="stat-label">En progreso</span>
+                  <span id="kanban-stat-progress" class="stat-value">0</span>
+                </div>
+                <div class="stat-pill stat-done" title="Tareas terminadas y completadas">
+                  <span class="stat-dot dot-done"></span>
+                  <span class="stat-label">Hecho</span>
+                  <span id="kanban-stat-done" class="stat-value">0</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="kanban-header-actions">
+              <div class="kanban-search-box">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="kanban-search-input" placeholder="Buscar tarea...">
+              </div>
+              <div class="kanban-filter-priority">
+                <select id="kanban-priority-filter" class="kanban-select-filter" aria-label="Filtrar por prioridad">
+                  <option value="all">Todas las prioridades</option>
+                  <option value="alta">🔴 Alta</option>
+                  <option value="media">🟡 Media</option>
+                  <option value="baja">🟢 Baja</option>
+                </select>
+              </div>
+              <button id="btn-kanban-add-task" class="btn-primary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                Nueva Tarea
+              </button>
+            </div>
+          </div>
+
+          <!-- Tablero de 3 Columnas Kanban -->
+          <div class="kanban-board-grid">
+            <!-- Columna 1: Por hacer -->
+            <div class="kanban-column" data-column="todo">
+              <div class="kanban-column-header">
+                <div class="column-title-group">
+                  <span class="column-color-indicator dot-todo"></span>
+                  <h3 class="column-title">Por hacer</h3>
+                  <span id="badge-todo-count" class="column-count">0</span>
+                </div>
+                <button class="btn-column-add" data-column="todo" title="Añadir tarea en 'Por hacer'">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+              </div>
+              <div id="column-cards-todo" class="kanban-cards-list" data-column="todo"></div>
+            </div>
+
+            <!-- Columna 2: En progreso -->
+            <div class="kanban-column" data-column="in_progress">
+              <div class="kanban-column-header">
+                <div class="column-title-group">
+                  <span class="column-color-indicator dot-progress"></span>
+                  <h3 class="column-title">En progreso</h3>
+                  <span id="badge-progress-count" class="column-count">0</span>
+                </div>
+                <button class="btn-column-add" data-column="in_progress" title="Añadir tarea en 'En progreso'">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+              </div>
+              <div id="column-cards-progress" class="kanban-cards-list" data-column="in_progress"></div>
+            </div>
+
+            <!-- Columna 3: Completadas -->
+            <div class="kanban-column" data-column="done">
+              <div class="kanban-column-header">
+                <div class="column-title-group">
+                  <span class="column-color-indicator dot-done"></span>
+                  <h3 class="column-title">Completadas</h3>
+                  <span id="badge-done-count" class="column-count">0</span>
+                </div>
+                <button class="btn-column-add" data-column="done" title="Añadir tarea en 'Completadas'">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+              </div>
+              <div id="column-cards-done" class="kanban-cards-list" data-column="done"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Sección: Archivos -->
       <section id="section-files" class="view-section">
         <!-- Zona Dropzone -->
@@ -259,6 +365,57 @@
         <div class="modal-footer">
           <button type="button" id="btn-cancel-group-modal" class="btn-secondary">Cancelar</button>
           <button type="submit" id="btn-save-group-modal" class="btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal para Crear/Editar Tarea Kanban -->
+  <div id="task-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-task-card">
+      <div class="modal-header">
+        <h3 id="modal-task-title">Nueva Tarea</h3>
+        <button id="btn-close-task-modal" class="btn-modal-close">&times;</button>
+      </div>
+      <form id="task-form">
+        <div class="form-group">
+          <label for="task-title-input">Título de la tarea <span style="color: var(--danger);">*</span></label>
+          <input type="text" id="task-title-input" placeholder="Ej: Preparar informe mensual, corregir bug..." required maxlength="120">
+        </div>
+
+        <div class="form-group">
+          <label for="task-desc-input">Descripción o notas (opcional)</label>
+          <textarea id="task-desc-input" rows="3" placeholder="Detalles, enlaces o recordatorios para esta tarea..."></textarea>
+        </div>
+
+        <div class="modal-form-row">
+          <div class="form-group flex-1">
+            <label for="task-column-select">Columna / Estado</label>
+            <select id="task-column-select" class="form-select">
+              <option value="todo">📋 Por hacer</option>
+              <option value="in_progress">⏳ En progreso</option>
+              <option value="done">✅ Completada</option>
+            </select>
+          </div>
+
+          <div class="form-group flex-1">
+            <label for="task-priority-select">Prioridad</label>
+            <select id="task-priority-select" class="form-select">
+              <option value="baja">🟢 Baja</option>
+              <option value="media" selected>🟡 Media</option>
+              <option value="alta">🔴 Alta</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="task-due-date-input">Fecha límite (opcional)</label>
+          <input type="date" id="task-due-date-input" class="form-date-input">
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-task-modal" class="btn-secondary">Cancelar</button>
+          <button type="submit" id="btn-save-task-modal" class="btn-primary">Guardar Tarea</button>
         </div>
       </form>
     </div>
