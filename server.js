@@ -29,12 +29,13 @@ if (APP_PASSWORD === 'changeme' || APP_SECRET === 'changeme') {
   console.warn('[Aviso] Configura APP_PASSWORD y APP_SECRET en .env antes de exponer el servidor.');
 }
 
-// Broadcast helper solo a los clientes WebSocket del mismo usuario
-function broadcast(data, excludeWs = null, userId = null) {
+// Broadcast helper solo a los clientes WebSocket del mismo usuario (con exclusión opcional de WS o clientId)
+function broadcast(data, excludeWs = null, userId = null, excludeClientId = null) {
   const message = JSON.stringify(data);
   wss.clients.forEach(client => {
     if (
       client !== excludeWs &&
+      (!excludeClientId || client.clientId !== excludeClientId) &&
       client.readyState === WebSocket.OPEN &&
       client.isAuthenticated &&
       (userId === null || client.userId === userId)
@@ -308,13 +309,35 @@ function migrateLegacyUploads() {
 
 migrateLegacyUploads();
 
+function sanitizeFolderName(name) {
+  if (!name) return '';
+  return name.replace(/[^a-zA-Z0-9_\-\. ]/g, '_').trim();
+}
+
+function resolveUserPath(userUploadsDir, subpath) {
+  const safeSubpath = (subpath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const resolved = path.resolve(userUploadsDir, safeSubpath);
+  if (!resolved.startsWith(userUploadsDir)) {
+    return null;
+  }
+  return resolved;
+}
+
 // Configuración de Multer
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, getUserUploadsDir(getUserId(req.user)));
+    const userDir = getUserUploadsDir(getUserId(req.user));
+    const targetDir = resolveUserPath(userDir, req.body.folder || req.query.folder || '');
+    if (!targetDir || !fs.existsSync(targetDir)) {
+      cb(null, userDir);
+    } else {
+      cb(null, targetDir);
+    }
   },
   filename: (req, file, cb) => {
-    const safeName = sanitizeFilename(file.originalname, getUserUploadsDir(getUserId(req.user)));
+    const userDir = getUserUploadsDir(getUserId(req.user));
+    const targetDir = resolveUserPath(userDir, req.body.folder || req.query.folder || '') || userDir;
+    const safeName = sanitizeFilename(file.originalname, targetDir);
     cb(null, safeName);
   }
 });
@@ -541,12 +564,13 @@ app.put('/api/notes/:id', (req, res) => {
   if (changed) {
     note.updatedAt = Date.now();
     persistNotesDataDebounced();
+    const excludeClientId = req.headers['x-client-id'] || null;
     broadcast({
       type: 'note_update',
       noteId: note.id,
       content: note.content,
       title: note.title
-    }, null, getUserId(req.user));
+    }, null, getUserId(req.user), excludeClientId);
   }
   res.json(note);
 });
@@ -606,7 +630,8 @@ app.put('/api/note', (req, res) => {
     note.content = text;
     note.updatedAt = Date.now();
     persistNotesDataDebounced();
-    broadcast({ type: 'note_update', noteId: note.id, content: text, title: note.title }, null, getUserId(req.user));
+    const excludeClientId = req.headers['x-client-id'] || null;
+    broadcast({ type: 'note_update', noteId: note.id, content: text, title: note.title }, null, getUserId(req.user), excludeClientId);
     return res.json({ success: true });
   }
   res.status(404).json({ error: 'Nota no encontrada' });
@@ -638,20 +663,33 @@ app.post('/api/kanban/tasks', (req, res) => {
   const description = typeof req.body.description === 'string' ? req.body.description.trim() : '';
   const dueDate = typeof req.body.dueDate === 'string' ? req.body.dueDate.trim() : '';
 
+  // Prevención de duplicados por doble clic o doble envío rápido (< 2s)
+  const now = Date.now();
+  const duplicate = kanbanStore.tasks.find(t =>
+    t.title === title &&
+    t.columnId === columnId &&
+    t.priority === priority &&
+    (now - (t.createdAt || 0) < 2000)
+  );
+  if (duplicate) {
+    return res.json(duplicate);
+  }
+
   const newTask = {
-    id: 'task_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    id: 'task_' + now + '_' + Math.random().toString(36).substring(2, 6),
     title,
     description,
     priority,
     columnId,
     dueDate,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
+    createdAt: now,
+    updatedAt: now
   };
 
   kanbanStore.tasks.push(newTask);
   persistKanbanDataDebounced();
-  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  const excludeClientId = req.headers['x-client-id'] || null;
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user), excludeClientId);
   res.json(newTask);
 });
 
@@ -681,7 +719,8 @@ app.put('/api/kanban/tasks/:id', (req, res) => {
 
   task.updatedAt = Date.now();
   persistKanbanDataDebounced();
-  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  const excludeClientId = req.headers['x-client-id'] || null;
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user), excludeClientId);
   res.json(task);
 });
 
@@ -695,7 +734,8 @@ app.delete('/api/kanban/tasks/:id', (req, res) => {
 
   kanbanStore.tasks.splice(index, 1);
   persistKanbanDataDebounced();
-  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  const excludeClientId = req.headers['x-client-id'] || null;
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user), excludeClientId);
   res.json({ success: true });
 });
 
@@ -735,17 +775,20 @@ app.post('/api/kanban/reorder', (req, res) => {
   }
 
   persistKanbanDataDebounced();
-  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user));
+  const excludeClientId = req.headers['x-client-id'] || null;
+  broadcast({ type: 'kanban_update', tasks: kanbanStore.tasks }, null, getUserId(req.user), excludeClientId);
   res.json({ success: true, tasks: kanbanStore.tasks });
 });
 
-// POST /api/upload - Subir archivos (múltiples permitidos)
+// POST /api/upload - Subir archivos (múltiples permitidos, soporte de carpeta)
 app.post('/api/upload', upload.array('files'), (req, res) => {
   if (!req.files || req.files.length === 0) {
     return res.status(400).json({ error: 'No se subieron archivos' });
   }
+  const folder = (req.body.folder || req.query.folder || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const uploaded = req.files.map(f => ({
     name: f.filename,
+    folder: folder,
     size: f.size
   }));
   broadcast({ type: 'files_update' }, null, getUserId(req.user));
@@ -757,40 +800,260 @@ app.post('/api/upload', upload.array('files'), (req, res) => {
   res.status(500).json({ error: err.message || 'Error en subida de archivo' });
 });
 
-// GET /api/files - Lista de archivos
+// GET /api/files - Lista de archivos y carpetas
 app.get('/api/files', (req, res) => {
   const uploadsDir = getUserUploadsDir(getUserId(req.user));
-  fs.readdir(uploadsDir, (err, files) => {
+  const subfolder = (req.query.folder || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const targetDir = resolveUserPath(uploadsDir, subfolder);
+
+  if (!targetDir || !fs.existsSync(targetDir)) {
+    return res.status(404).json({ error: 'Carpeta no encontrada' });
+  }
+
+  // Recorrer árbol para listar carpetas disponibles y los archivos del directorio actual
+  const allFolders = [''];
+  function collectFolders(currentPath, relPath) {
+    try {
+      const entries = fs.readdirSync(currentPath, { withFileTypes: true });
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          const nextRel = relPath ? `${relPath}/${ent.name}` : ent.name;
+          allFolders.push(nextRel);
+          collectFolders(path.join(currentPath, ent.name), nextRel);
+        }
+      }
+    } catch (e) {}
+  }
+  collectFolders(uploadsDir, '');
+
+  fs.readdir(targetDir, { withFileTypes: true }, (err, entries) => {
     if (err) {
-      return res.status(500).json({ error: 'Error al leer el directorio de archivos' });
+      return res.status(500).json({ error: 'Error al leer el directorio' });
     }
-    const fileList = [];
-    for (const file of files) {
+    const folders = [];
+    const files = [];
+
+    for (const ent of entries) {
       try {
-        const filePath = path.join(uploadsDir, file);
-        const stats = fs.statSync(filePath);
-        if (stats.isFile()) {
-          fileList.push({
-            name: file,
-            size: stats.size,
+        const entPath = path.join(targetDir, ent.name);
+        const stats = fs.statSync(entPath);
+        if (ent.isDirectory()) {
+          folders.push({
+            name: ent.name,
+            path: subfolder ? `${subfolder}/${ent.name}` : ent.name,
             mtime: stats.mtime
           });
+        } else if (ent.isFile()) {
+          const contentType = mime.lookup(entPath) || 'application/octet-stream';
+          files.push({
+            name: ent.name,
+            folder: subfolder,
+            path: subfolder ? `${subfolder}/${ent.name}` : ent.name,
+            size: stats.size,
+            mtime: stats.mtime,
+            mime: contentType
+          });
         }
-      } catch (e) {
-        // Ignorar posibles errores en lecturas puntuales
-      }
+      } catch (e) {}
     }
-    // Ordenar de más reciente a más antiguo
-    fileList.sort((a, b) => new Date(b.mtime) - new Date(a.mtime));
-    res.json({ files: fileList });
+
+    folders.sort((a, b) => a.name.localeCompare(b.name));
+    files.sort((a, b) => new Date(b.mtime) - new Date(a.mtime));
+
+    res.json({
+      currentFolder: subfolder,
+      folders,
+      files,
+      allFolders
+    });
   });
 });
 
-// GET /api/files/:name - Descarga o visualización inline
+// POST /api/folders - Crear nueva carpeta
+app.post('/api/folders', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const { name, folder } = req.body;
+  const safeName = sanitizeFolderName(name);
+  if (!safeName) {
+    return res.status(400).json({ error: 'Nombre de carpeta inválido' });
+  }
+
+  const baseDir = resolveUserPath(uploadsDir, folder || '');
+  if (!baseDir || !fs.existsSync(baseDir)) {
+    return res.status(400).json({ error: 'Carpeta contenedora no existe' });
+  }
+
+  const newDirPath = path.join(baseDir, safeName);
+  if (fs.existsSync(newDirPath)) {
+    return res.status(400).json({ error: 'Ya existe una carpeta con ese nombre' });
+  }
+
+  try {
+    fs.mkdirSync(newDirPath, { recursive: true });
+    broadcast({ type: 'files_update' }, null, getUserId(req.user));
+    res.json({ success: true, name: safeName, folder: folder || '' });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al crear carpeta: ' + err.message });
+  }
+});
+
+// DELETE /api/folders - Eliminar carpeta recursivamente
+app.delete('/api/folders', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const folderPath = (req.query.folder || req.body.folder || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!folderPath) {
+    return res.status(400).json({ error: 'No se puede eliminar la carpeta raíz' });
+  }
+
+  const targetDir = resolveUserPath(uploadsDir, folderPath);
+  if (!targetDir || !fs.existsSync(targetDir) || targetDir === uploadsDir) {
+    return res.status(404).json({ error: 'Carpeta no encontrada o no válida' });
+  }
+
+  try {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    broadcast({ type: 'files_update' }, null, getUserId(req.user));
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'No se pudo eliminar la carpeta: ' + err.message });
+  }
+});
+
+// POST /api/files/move - Mover archivo a otra carpeta
+app.post('/api/files/move', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const { fileName, sourceFolder, targetFolder } = req.body;
+  if (!fileName) {
+    return res.status(400).json({ error: 'Nombre de archivo requerido' });
+  }
+
+  const srcDir = resolveUserPath(uploadsDir, sourceFolder || '');
+  const dstDir = resolveUserPath(uploadsDir, targetFolder || '');
+
+  if (!srcDir || !dstDir || !fs.existsSync(srcDir) || !fs.existsSync(dstDir)) {
+    return res.status(400).json({ error: 'Ruta de origen o destino no válida' });
+  }
+
+  const srcFile = path.join(srcDir, path.basename(fileName));
+  if (!fs.existsSync(srcFile)) {
+    return res.status(404).json({ error: 'Archivo origen no encontrado' });
+  }
+
+  let finalName = path.basename(fileName);
+  let dstFile = path.join(dstDir, finalName);
+  if (fs.existsSync(dstFile) && srcFile !== dstFile) {
+    finalName = sanitizeFilename(fileName, dstDir);
+    dstFile = path.join(dstDir, finalName);
+  }
+
+  try {
+    fs.renameSync(srcFile, dstFile);
+    broadcast({ type: 'files_update' }, null, getUserId(req.user));
+    res.json({ success: true, newName: finalName });
+  } catch (err) {
+    res.status(500).json({ error: 'No se pudo mover el archivo: ' + err.message });
+  }
+});
+
+// POST /api/files/move-batch - Mover múltiples archivos a otra carpeta
+app.post('/api/files/move-batch', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const { fileNames, sourceFolder, targetFolder } = req.body;
+  if (!Array.isArray(fileNames) || fileNames.length === 0) {
+    return res.status(400).json({ error: 'Se requiere una lista de archivos' });
+  }
+
+  const srcDir = resolveUserPath(uploadsDir, sourceFolder || '');
+  const dstDir = resolveUserPath(uploadsDir, targetFolder || '');
+  if (!srcDir || !dstDir || !fs.existsSync(srcDir) || !fs.existsSync(dstDir)) {
+    return res.status(400).json({ error: 'Ruta de origen o destino no válida' });
+  }
+
+  let movedCount = 0;
+  for (const name of fileNames) {
+    const baseName = path.basename(String(name));
+    const srcFile = path.join(srcDir, baseName);
+    if (!fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) continue;
+
+    let finalName = baseName;
+    let dstFile = path.join(dstDir, finalName);
+    if (fs.existsSync(dstFile) && srcFile !== dstFile) {
+      finalName = sanitizeFilename(baseName, dstDir);
+      dstFile = path.join(dstDir, finalName);
+    }
+
+    try {
+      fs.renameSync(srcFile, dstFile);
+      movedCount++;
+    } catch (e) {
+      // Continuar con los demás archivos
+    }
+  }
+
+  broadcast({ type: 'files_update' }, null, getUserId(req.user));
+  res.json({ success: true, movedCount });
+});
+
+// POST /api/files/delete-batch - Eliminar múltiples archivos
+app.post('/api/files/delete-batch', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const { fileNames, folder } = req.body;
+  if (!Array.isArray(fileNames) || fileNames.length === 0) {
+    return res.status(400).json({ error: 'Se requiere una lista de archivos' });
+  }
+
+  const targetDir = resolveUserPath(uploadsDir, folder || '');
+  if (!targetDir || !fs.existsSync(targetDir)) {
+    return res.status(400).json({ error: 'Carpeta no válida' });
+  }
+
+  let deletedCount = 0;
+  for (const name of fileNames) {
+    const filePath = path.join(targetDir, path.basename(String(name)));
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      try {
+        fs.unlinkSync(filePath);
+        deletedCount++;
+      } catch (e) {}
+    }
+  }
+
+  broadcast({ type: 'files_update' }, null, getUserId(req.user));
+  res.json({ success: true, deletedCount });
+});
+
+// GET /api/files/raw - Descarga o visualización inline de archivo (admite filepath relativo)
+app.get('/api/files/raw', (req, res) => {
+  const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const relativePath = (req.query.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const filePath = resolveUserPath(uploadsDir, relativePath);
+
+  if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    return res.status(404).send('Archivo no encontrado');
+  }
+
+  const fileName = path.basename(filePath);
+  const contentType = mime.lookup(filePath) || 'application/octet-stream';
+  const forceDownload = req.query.download === '1' || req.query.download === 'true';
+
+  res.setHeader('Content-Type', contentType);
+  if (!forceDownload) {
+    res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+  } else {
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  }
+
+  const readStream = fs.createReadStream(filePath);
+  readStream.pipe(res);
+});
+
+// GET /api/files/:name - Descarga o visualización inline (compatibilidad retroactiva)
 app.get('/api/files/:name', (req, res) => {
   const uploadsDir = getUserUploadsDir(getUserId(req.user));
-  const fileName = path.basename(req.params.name); // Protección básica path traversal
-  const filePath = path.join(uploadsDir, fileName);
+  const subfolder = (req.query.folder || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const targetDir = resolveUserPath(uploadsDir, subfolder) || uploadsDir;
+  const fileName = path.basename(req.params.name);
+  const filePath = path.join(targetDir, fileName);
 
   if (!fs.existsSync(filePath)) {
     return res.status(404).send('Archivo no encontrado');
@@ -811,11 +1074,13 @@ app.get('/api/files/:name', (req, res) => {
   readStream.pipe(res);
 });
 
-// DELETE /api/files/:name - Borrar archivo
+// DELETE /api/files/:name - Borrar archivo (admite folder opcional)
 app.delete('/api/files/:name', (req, res) => {
   const uploadsDir = getUserUploadsDir(getUserId(req.user));
+  const subfolder = (req.query.folder || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const targetDir = resolveUserPath(uploadsDir, subfolder) || uploadsDir;
   const fileName = path.basename(req.params.name);
-  const filePath = path.join(uploadsDir, fileName);
+  const filePath = path.join(targetDir, fileName);
 
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'Archivo no encontrado' });
@@ -834,11 +1099,16 @@ app.delete('/api/files/:name', (req, res) => {
 wss.on('connection', (ws, req) => {
   ws.isAuthenticated = false;
   ws.userId = null;
+  ws.clientId = null;
 
-  // Extraer token de url ej: ws://localhost:3000/?token=...
+  // Extraer token y clientId de url ej: ws://localhost:3000/?token=...&clientId=...
   try {
     const parsedUrl = new URL(req.url, 'http://localhost');
     const token = parsedUrl.searchParams.get('token');
+    const clientId = parsedUrl.searchParams.get('clientId');
+    if (clientId) {
+      ws.clientId = clientId;
+    }
     if (token) {
       jwt.verify(token, APP_SECRET, (err, decoded) => {
         if (!err && decoded) {
@@ -855,6 +1125,9 @@ wss.on('connection', (ws, req) => {
       
       // Autenticación por mensaje si no se pasó en query
       if (data.type === 'auth') {
+        if (data.clientId) {
+          ws.clientId = data.clientId;
+        }
         jwt.verify(data.token, APP_SECRET, (err, decoded) => {
           if (!err && decoded) {
             ws.isAuthenticated = true;

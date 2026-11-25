@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Bloc de Notas Compartido - Grupos y Archivos</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261125b">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -136,9 +136,9 @@
                   <span class="bullet">•</span>
                   <span id="line-count">0 líneas</span>
                 </div>
-                <div class="note-sync-hint" title="Sincronización en vivo con todos los dispositivos">
-                  <span class="sync-dot"></span>
-                  <span class="sync-text">En vivo</span>
+                <div class="note-sync-hint" id="note-sync-hint" title="Sincronización en vivo con todos los dispositivos">
+                  <span class="sync-dot" id="sync-dot"></span>
+                  <span class="sync-text" id="sync-text">En vivo</span>
                 </div>
                 <div class="editor-actions">
                   <button id="btn-markdown-preview" class="btn-secondary markdown-preview-button" type="button" title="Ver la nota renderizada como Markdown">Vista previa</button>
@@ -315,13 +315,37 @@
 
       <!-- Sección: Archivos -->
       <section id="section-files" class="view-section">
-        <!-- Zona Dropzone -->
-        <div id="dropzone" class="dropzone">
+        <!-- Barra de Navegación y Acciones de Carpetas -->
+        <div class="files-toolbar">
+          <div class="files-breadcrumbs-container">
+            <button id="files-root-btn" class="breadcrumb-item" title="Ir a la raíz">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+              <span>Archivos</span>
+            </button>
+            <div id="files-breadcrumbs" class="breadcrumbs-list"></div>
+          </div>
+          <div class="files-toolbar-actions">
+            <label for="file-input" class="btn-primary btn-sm" style="cursor: pointer;" title="Subir archivos">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+              <span>Subir</span>
+            </label>
+            <button id="btn-new-folder" class="btn-secondary btn-sm" title="Crear nueva carpeta">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+              <span>Nueva Carpeta</span>
+            </button>
+            <button id="refresh-files-btn" class="btn-icon" title="Refrescar lista">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Zona Dropzone Compacta -->
+        <div id="dropzone" class="dropzone dropzone-compact">
           <input type="file" id="file-input" multiple class="file-input-hidden">
           <div class="dropzone-content">
-            <svg class="upload-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-            <p class="dropzone-text">Arrastra y suelta tus archivos aquí, o <label for="file-input" class="browse-link">explorar archivos</label></p>
-            <span class="dropzone-hint">Hasta 50 MB por archivo. Soporta cualquier tipo de archivo con opción de descarga y vista previa de imágenes.</span>
+            <svg class="upload-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            <span class="dropzone-text">Arrastra y suelta archivos aquí (o en cualquier lugar de esta vista) · <label for="file-input" class="browse-link">explorar</label></span>
+            <span class="dropzone-hint" id="dropzone-hint-text">Máx 50 MB</span>
           </div>
           <div id="upload-progress-container" class="upload-progress-container hidden">
             <div class="progress-bar">
@@ -331,19 +355,72 @@
           </div>
         </div>
 
-        <!-- Lista de archivos -->
+        <!-- Lista de carpetas y archivos -->
         <div class="files-container">
           <div class="files-header">
             <div class="files-header-title">
-              <h3>Archivos almacenados</h3>
-              <span class="files-header-desc">Descarga, abre o copia el enlace de cualquier archivo compartido</span>
+              <h3 id="current-folder-title">Archivos almacenados</h3>
+              <span id="current-folder-desc" class="files-header-desc">Haz clic para previsualizar, o selecciona varios con el recuadro para mover, descargar o borrar</span>
             </div>
-            <button id="refresh-files-btn" class="btn-icon" title="Refrescar lista">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-            </button>
+            <div class="files-header-actions">
+              <div class="view-size-switcher" role="group" aria-label="Tamaño de vista">
+                <button type="button" class="view-size-btn" data-size="sm" title="Iconos pequeños">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="1" y="1" width="3" height="3" rx="0.5"/><rect x="6" y="1" width="3" height="3" rx="0.5"/><rect x="11" y="1" width="3" height="3" rx="0.5"/>
+                    <rect x="1" y="6" width="3" height="3" rx="0.5"/><rect x="6" y="6" width="3" height="3" rx="0.5"/><rect x="11" y="6" width="3" height="3" rx="0.5"/>
+                    <rect x="1" y="11" width="3" height="3" rx="0.5"/><rect x="6" y="11" width="3" height="3" rx="0.5"/><rect x="11" y="11" width="3" height="3" rx="0.5"/>
+                  </svg>
+                </button>
+                <button type="button" class="view-size-btn active" data-size="md" title="Iconos medianos">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/>
+                    <rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/>
+                  </svg>
+                </button>
+                <button type="button" class="view-size-btn" data-size="lg" title="Iconos grandes">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="1" y="2" width="6" height="12" rx="1"/><rect x="9" y="2" width="6" height="12" rx="1"/>
+                  </svg>
+                </button>
+                <button type="button" class="view-size-btn" data-size="xl" title="Iconos muy grandes">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="2" y="2" width="12" height="12" rx="1.5"/>
+                  </svg>
+                </button>
+              </div>
+              <button id="btn-select-all-files" class="btn-secondary btn-sm" title="Seleccionar o deseleccionar todos">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+                <span>Seleccionar todo</span>
+              </button>
+            </div>
           </div>
           <div id="files-list" class="files-grid">
-            <!-- Renderizado dinámico de archivos con botón de descarga incluido -->
+            <!-- Renderizado dinámico de carpetas y archivos -->
+          </div>
+        </div>
+
+        <!-- Barra Flotante de Acciones Múltiples -->
+        <div id="files-selection-bar" class="selection-action-bar hidden">
+          <div class="selection-info">
+            <span id="selection-count-badge" class="selection-count-badge">0</span>
+            <span id="selection-count-text">seleccionados</span>
+          </div>
+          <div class="selection-actions">
+            <button id="btn-batch-download" class="btn-secondary btn-sm" title="Descargar seleccionados">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <span>Descargar</span>
+            </button>
+            <button id="btn-batch-move" class="btn-secondary btn-sm" title="Mover seleccionados a carpeta">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><polyline points="12 11 12 17 15 14"></polyline></svg>
+              <span>Mover</span>
+            </button>
+            <button id="btn-batch-delete" class="btn-danger btn-sm" title="Eliminar seleccionados">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              <span>Borrar</span>
+            </button>
+            <button id="btn-clear-selection" class="btn-icon" title="Deseleccionar todo">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
           </div>
         </div>
       </section>
@@ -421,9 +498,93 @@
     </div>
   </div>
 
+  <!-- Modal para Crear Carpeta -->
+  <div id="folder-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-folder-title">Nueva Carpeta</h3>
+        <button id="btn-close-folder-modal" class="btn-modal-close">&times;</button>
+      </div>
+      <form id="folder-form">
+        <div class="form-group">
+          <label for="folder-name-input">Nombre de la carpeta</label>
+          <input type="text" id="folder-name-input" placeholder="Ej: Documentos, Diseños, Facturas..." required maxlength="40">
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-folder-modal" class="btn-secondary">Cancelar</button>
+          <button type="submit" id="btn-save-folder-modal" class="btn-primary">Crear</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal para Mover Archivo -->
+  <div id="move-file-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Mover Archivo</h3>
+        <button id="btn-close-move-modal" class="btn-modal-close">&times;</button>
+      </div>
+      <form id="move-file-form">
+        <input type="hidden" id="move-file-name">
+        <p class="modal-instruction" id="move-file-label">Mover archivo a:</p>
+        <div class="form-group">
+          <label for="move-file-target-folder">Carpeta de destino</label>
+          <select id="move-file-target-folder" class="form-select"></select>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-move-modal" class="btn-secondary">Cancelar</button>
+          <button type="submit" class="btn-primary">Mover</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Vista Previa de Documentos -->
+  <div id="preview-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-preview-card">
+      <div class="modal-header preview-modal-header">
+        <div class="preview-header-left">
+          <span id="preview-file-icon" class="preview-file-icon"></span>
+          <div class="preview-title-wrap">
+            <h3 id="preview-file-name">Nombre del archivo</h3>
+            <span id="preview-file-meta" class="preview-file-meta"></span>
+          </div>
+        </div>
+        <div class="preview-header-actions">
+          <button id="preview-prev-btn" class="btn-icon" title="Archivo anterior (←)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          </button>
+          <button id="preview-next-btn" class="btn-icon" title="Archivo siguiente (→)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </button>
+          <button id="preview-copy-link-btn" class="btn-secondary btn-sm" title="Copiar enlace directo">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span class="hide-sm">Enlace</span>
+          </button>
+          <button id="preview-move-btn" class="btn-secondary btn-sm" title="Mover a otra carpeta">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><polyline points="12 11 12 17 15 14"></polyline></svg>
+            <span class="hide-sm">Mover</span>
+          </button>
+          <a id="preview-download-btn" class="btn-primary btn-sm" href="#" download="" title="Descargar archivo">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span class="hide-sm">Descargar</span>
+          </a>
+          <button id="preview-delete-btn" class="btn-danger btn-sm" title="Eliminar archivo">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          </button>
+          <button id="btn-close-preview-modal" class="btn-modal-close" title="Cerrar (Esc)">&times;</button>
+        </div>
+      </div>
+      <div id="preview-body" class="preview-modal-body">
+        <!-- Contenido dinámico de vista previa -->
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast" class="toast">Mensaje de notificación</div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20261125b"></script>
 </body>
 </html>

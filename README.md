@@ -4,6 +4,8 @@ La guía completa de instalación, operación y despliegue está en [DEPLOYMENT.
 
 Aplicación web ligera para compartir notas y archivos entre máquinas remotas de forma sencilla y funcional.
 
+> 🌐 **Instancia en producción:** [https://notas.drefe.space](https://notas.drefe.space) (servida mediante Cloudflare Tunnel).
+
 ## Características
 
 - **Organización por Grupos y Páginas de Notas**: sidebar lateral para crear grupos personalizados (por ejemplo, *Trabajo*, *Personal*, *Código*) y cuantas páginas de notas necesites dentro de cada grupo.
@@ -12,7 +14,8 @@ Aplicación web ligera para compartir notas y archivos entre máquinas remotas d
 - **Persistencia en archivos JSON/locales**: datos estructurados y persistentes en `storage/notes_data.json` y `storage/uploads/`, con migración transparente de notas previas.
 - **Sincronización en tiempo real (WebSockets)**: cada tecla pulsada, nota creada o archivo subido se refleja de inmediato en todas las pantallas abiertas, sin necesidad de recargar la página.
 - **Autoguardado automático**: sin necesidad de botones de guardar; guarda al vuelo con debounce en disco.
-- **Descarga directa de archivos**: botón para descargar cualquier archivo de forma inmediata al disco local, además de previsualizar imágenes y copiar enlaces directos con token.
+- **Gestión de archivos con carpetas, vista previa y selección múltiple**: organiza archivos en carpetas, abre vista previa completa de imágenes, PDFs, Markdown, código y texto en un clic, y selecciona varios archivos para descargar, mover o borrar en lote.
+- **Descarga directa y enlaces compartibles**: descarga inmediata al disco local y copia de enlaces directos con token desde el visor.
 - **Soporte de tecla `Tab` para código y listas**: sangría limpia de 2 espacios con `Tab` y desindentación con `Shift + Tab`, tanto para líneas individuales como selecciones multilínea.
 - **Pegado directo de capturas (`Ctrl + V`)**: pega imágenes directamente desde el portapapeles; se suben automáticamente a la carpeta de archivos y se inserta el enlace Markdown en la nota activa.
 - **Exportación optimizada para IA y Respaldos**:
@@ -28,12 +31,11 @@ Aplicación web ligera para compartir notas y archivos entre máquinas remotas d
 
 Esta aplicación requiere un servidor Node.js activo para mantener conexiones WebSocket vivas y guardar archivos en disco.
 
-### Opción 1: Túnel Cloudflare / Ngrok / Localtunnel (Recomendado para correr en tu máquina)
-No necesitas subir nada a un hosting ni configurar DNS:
+### Opción 1: Túnel Cloudflare (Recomendado)
+Permite exponer la instancia local o en tu servidor con HTTPS y soporte WebSocket directo bajo un dominio propio (actualmente configurado en `https://notas.drefe.space` mediante túnel administrado de Cloudflare), o de forma temporal con Quick Tunnel:
 ```bash
 cloudflared tunnel --url http://localhost:3000
 ```
-Te dará una URL HTTPS pública inmediata, segura y con soporte WebSocket directo.
 
 ### Opción 2: Plataformas en la nube (Render, Railway, Fly.io, VPS)
 Para tenerla 24/7 sin dejar tu PC encendida:

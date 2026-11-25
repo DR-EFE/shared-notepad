@@ -5,21 +5,22 @@ Este documento describe cómo funciona actualmente `shared-notepad` en el servid
 ## Arquitectura actual
 
 ```text
-Internet
+Internet (https://notas.drefe.space)
    |
    v
-Cloudflare Quick Tunnel (*.trycloudflare.com)
+Cloudflare Tunnel (túnel administrado + DNS)
    |
    v
-cloudflared-quick.service
+cloudflared.service
    |
    v
 Node.js / Express (127.0.0.1:3000)
    |
    +-- public/                 Interfaz web
    +-- storage/note.txt        Nota persistente
-   +-- storage/uploads/<usuario>/  Archivos separados por usuario
+   +-- storage/uploads/<usuario>/  Archivos y carpetas separados por usuario
    +-- storage/notes_data_by_user.json  Notas separadas por usuario
+   +-- storage/kanban_data_by_user.json Tareas Kanban separadas por usuario
 ```
 
 El servidor está en `192.168.0.62`, con Debian 13, y la aplicación está instalada en:
@@ -28,7 +29,7 @@ El servidor está en `192.168.0.62`, con Debian 13, y la aplicación está insta
 /var/www/shared-notepad
 ```
 
-La aplicación Node.js escucha en el puerto `3000`. El acceso público no entra directamente por ese puerto: `cloudflared` crea una conexión saliente hacia Cloudflare y Cloudflare entrega una URL HTTPS pública.
+La aplicación Node.js escucha en el puerto `3000`. El acceso público entra por **`https://notas.drefe.space`**: `cloudflared` mantiene una conexión saliente segura hacia Cloudflare y enruta el dominio hacia `http://127.0.0.1:3000`.
 
 ## Servicios de systemd
 
@@ -54,21 +55,23 @@ Respuesta esperada:
 {"ok":true}
 ```
 
-### Cloudflare Quick Tunnel
+### Cloudflare Tunnel (`notas.drefe.space`)
+
+El dominio `https://notas.drefe.space` está configurado a través de un túnel administrado de Cloudflare (`cloudflared`) que apunta a `http://127.0.0.1:3000`.
 
 ```bash
-systemctl status cloudflared-quick
-systemctl restart cloudflared-quick
-journalctl -u cloudflared-quick -f
+systemctl status cloudflared
+systemctl restart cloudflared
+journalctl -u cloudflared -f
 ```
 
-Para consultar la URL pública actual:
+Comprobación pública rápida:
 
 ```bash
-journalctl -u cloudflared-quick --no-pager | grep trycloudflare.com | tail -n 1
+curl -I https://notas.drefe.space/health
 ```
 
-La URL se genera automáticamente y puede cambiar cuando el túnel se reinicia. Este tipo de túnel es útil para pruebas y acceso temporal; no tiene garantía de disponibilidad. Para producción estable se recomienda un túnel administrado con dominio propio.
+*(Nota: si en algún entorno de pruebas se usa `cloudflared-quick`, el servicio correspondiente es `cloudflared-quick.service`).*
 
 ## Publicar cambios desde Windows
 
@@ -77,7 +80,7 @@ El acceso SSH debe estar configurado para `root@192.168.0.62`.
 Desde PowerShell, situado en la carpeta del proyecto:
 
 ```powershell
-cd C:\Users\pipe6\Documents\shared-notepad
+cd d:\Github\shared-notepad
 .\deploy\publish.ps1
 ```
 
@@ -164,24 +167,22 @@ tar -czf /root/shared-notepad-backup-$(date +%F).tar.gz \
 
 ## Diagnóstico rápido
 
-Si aparece `ERR_CONNECTION_REFUSED`:
+Si aparece `ERR_CONNECTION_REFUSED` o un error 502 de Cloudflare en `https://notas.drefe.space`:
 
 ```bash
 systemctl is-active shared-notepad
-systemctl is-active cloudflared-quick
+systemctl is-active cloudflared
 curl http://127.0.0.1:3000/health
 journalctl -u shared-notepad -n 50 --no-pager
-journalctl -u cloudflared-quick -n 50 --no-pager
+journalctl -u cloudflared -n 50 --no-pager
 ```
 
-Si la aplicación local responde pero la URL pública no:
+Si la aplicación local responde en `127.0.0.1:3000/health` pero `https://notas.drefe.space` no:
 
 ```bash
-systemctl restart cloudflared-quick
-journalctl -u cloudflared-quick --no-pager | grep trycloudflare.com | tail -n 1
+systemctl restart cloudflared
+journalctl -u cloudflared -n 30 --no-pager
 ```
-
-La URL anterior dejará de funcionar y habrá que usar la nueva URL mostrada en los logs.
 
 Si `npm start` indica que el puerto está ocupado:
 
@@ -208,11 +209,11 @@ shared-notepad: 3000
 otra-aplicacion: 3001
 ```
 
-En el futuro, lo recomendable es usar un túnel administrado de Cloudflare y configurar varios hostnames, por ejemplo:
+En el túnel administrado de Cloudflare se pueden configurar múltiples hostnames en el mismo servidor, por ejemplo:
 
 ```text
-notas.example.com  -> http://127.0.0.1:3000
-otra.example.com   -> http://127.0.0.1:3001
+notas.drefe.space  -> http://127.0.0.1:3000
+otra.drefe.space   -> http://127.0.0.1:3001
 ```
 
 Así se pueden alojar varias páginas sin exponer directamente sus puertos y sin que una aplicación interfiera con otra.

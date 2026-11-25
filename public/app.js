@@ -93,6 +93,59 @@ const uploadProgressText = document.getElementById('upload-progress-text');
 const filesList = document.getElementById('files-list');
 const filesBadge = document.getElementById('files-badge');
 const refreshFilesBtn = document.getElementById('refresh-files-btn');
+const filesRootBtn = document.getElementById('files-root-btn');
+const filesBreadcrumbs = document.getElementById('files-breadcrumbs');
+const btnNewFolder = document.getElementById('btn-new-folder');
+const currentFolderTitle = document.getElementById('current-folder-title');
+const currentFolderDesc = document.getElementById('current-folder-desc');
+const dropzoneHintText = document.getElementById('dropzone-hint-text');
+
+const btnSelectAllFiles = document.getElementById('btn-select-all-files');
+const viewSizeButtons = document.querySelectorAll('.view-size-btn');
+const filesSelectionBar = document.getElementById('files-selection-bar');
+const selectionCountBadge = document.getElementById('selection-count-badge');
+const selectionCountText = document.getElementById('selection-count-text');
+const btnBatchDownload = document.getElementById('btn-batch-download');
+const btnBatchMove = document.getElementById('btn-batch-move');
+const btnBatchDelete = document.getElementById('btn-batch-delete');
+const btnClearSelection = document.getElementById('btn-clear-selection');
+
+// Modal de Carpetas
+const folderModal = document.getElementById('folder-modal');
+const folderForm = document.getElementById('folder-form');
+const folderNameInput = document.getElementById('folder-name-input');
+const btnCloseFolderModal = document.getElementById('btn-close-folder-modal');
+const btnCancelFolderModal = document.getElementById('btn-cancel-folder-modal');
+
+// Modal de Mover Archivo
+const moveFileModal = document.getElementById('move-file-modal');
+const moveFileForm = document.getElementById('move-file-form');
+const moveFileName = document.getElementById('move-file-name');
+const moveFileLabel = document.getElementById('move-file-label');
+const moveFileTargetFolder = document.getElementById('move-file-target-folder');
+const btnCloseMoveModal = document.getElementById('btn-close-move-modal');
+const btnCancelMoveModal = document.getElementById('btn-cancel-move-modal');
+
+// Modal de Vista Previa de Documentos
+const previewModal = document.getElementById('preview-modal');
+const previewFileName = document.getElementById('preview-file-name');
+const previewFileMeta = document.getElementById('preview-file-meta');
+const previewFileIcon = document.getElementById('preview-file-icon');
+const previewDownloadBtn = document.getElementById('preview-download-btn');
+const previewPrevBtn = document.getElementById('preview-prev-btn');
+const previewNextBtn = document.getElementById('preview-next-btn');
+const previewCopyLinkBtn = document.getElementById('preview-copy-link-btn');
+const previewMoveBtn = document.getElementById('preview-move-btn');
+const previewDeleteBtn = document.getElementById('preview-delete-btn');
+const previewBody = document.getElementById('preview-body');
+const btnClosePreviewModal = document.getElementById('btn-close-preview-modal');
+
+let currentFilesFolder = '';
+let availableFoldersList = [''];
+let currentFilesList = [];
+let selectedFilesSet = new Set();
+let moveModalTargetNames = [];
+let currentPreviewIndex = -1;
 
 // Modal de Grupos
 const groupModal = document.getElementById('group-modal');
@@ -148,12 +201,36 @@ function showToast(msg) {
   }, 2800);
 }
 
+// Identificador único por pestaña/sesión para evitar eco de actualizaciones propias
+const CLIENT_ID = 'client_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+let hasPendingChanges = false;
+let lastLocalInputTime = 0;
+
+// Elementos del indicador de sincronización
+const syncDot = document.getElementById('sync-dot');
+const syncText = document.getElementById('sync-text');
+
+function setSyncStatus(status) {
+  if (!syncDot || !syncText) return;
+  if (status === 'online') {
+    syncDot.className = 'sync-dot';
+    syncText.textContent = 'En vivo';
+  } else if (status === 'connecting') {
+    syncDot.className = 'sync-dot connecting';
+    syncText.textContent = 'Conectando...';
+  } else {
+    syncDot.className = 'sync-dot disconnected';
+    syncText.textContent = 'Sin conexión';
+  }
+}
+
 // Helpers de Peticiones con Auth
 async function apiFetch(endpoint, options = {}) {
   const headers = options.headers || {};
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
+  headers['X-Client-Id'] = CLIENT_ID;
   options.headers = headers;
 
   const res = await fetch(endpoint, options);
@@ -330,14 +407,16 @@ function connectWebSocket() {
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/?token=${encodeURIComponent(token)}`;
+  const wsUrl = `${protocol}//${window.location.host}/?token=${encodeURIComponent(token)}&clientId=${encodeURIComponent(CLIENT_ID)}`;
 
   try {
     socket = new WebSocket(wsUrl);
 
     socket.onopen = () => {
-      setSaveStatus('En línea', 'saved');
-      socket.send(JSON.stringify({ type: 'auth', token }));
+      setSyncStatus('online');
+      socket.send(JSON.stringify({ type: 'auth', token, clientId: CLIENT_ID }));
+      // Si se escribió mientras estaba desconectado, sincronizar inmediatamente los cambios locales al servidor
+      syncPendingChanges();
     };
 
     socket.onmessage = (event) => {
@@ -346,7 +425,21 @@ function connectWebSocket() {
         if (data.type === 'note_update') {
           handleRemoteNoteUpdate(data);
         } else if (data.type === 'notes_data_update') {
+          const currentLocalText = noteTextarea ? noteTextarea.value : null;
+          const currentLocalTitle = activeNoteTitleInput ? activeNoteTitleInput.value : null;
+          const currentActiveId = notesStore.activeNoteId;
+
           notesStore = data.data;
+
+          // Si el usuario tiene cambios pendientes o está tipeando en la nota activa, conservar su contenido
+          if (hasPendingChanges || document.activeElement === noteTextarea) {
+            const active = getActiveNote();
+            if (active && active.id === currentActiveId) {
+              if (currentLocalText !== null) active.content = currentLocalText;
+              if (currentLocalTitle !== null) active.title = currentLocalTitle;
+            }
+          }
+
           renderSidebar(sidebarSearchInput.value);
           renderSectionsPanel(panelSearchInput.value);
           // Si la nota activa fue actualizada o eliminada, refrescar vista del editor
@@ -359,7 +452,12 @@ function connectWebSocket() {
         } else if (data.type === 'files_update') {
           loadFiles();
         } else if (data.type === 'kanban_update') {
-          kanbanTasks = data.tasks || [];
+          const seen = new Set();
+          kanbanTasks = (data.tasks || []).filter(t => {
+            if (!t || !t.id || seen.has(t.id)) return false;
+            seen.add(t.id);
+            return true;
+          });
           updateKanbanStats();
           if (currentTab === 'kanban') {
             renderKanbanBoard();
@@ -370,17 +468,75 @@ function connectWebSocket() {
 
     socket.onclose = () => {
       socket = null;
+      setSyncStatus('offline');
+      setSaveStatus('Sin conexión', 'error');
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
-        if (token) connectWebSocket();
-      }, 3000);
+        if (token) {
+          setSyncStatus('connecting');
+          connectWebSocket();
+        }
+      }, 2500);
     };
 
     socket.onerror = () => {
+      setSyncStatus('offline');
       if (socket) socket.close();
     };
   } catch (err) {
     console.error('Error al conectar WebSocket:', err);
+    setSyncStatus('offline');
+  }
+}
+
+// Sincronizar cambios pendientes acumulados localmente al restablecer la conexión
+function syncPendingChanges() {
+  const activeNote = getActiveNote();
+  if (!activeNote) return;
+
+  const currentVal = noteTextarea ? noteTextarea.value : '';
+  if (hasPendingChanges || currentVal !== activeNote.content) {
+    activeNote.content = currentVal;
+    activeNote.updatedAt = Date.now();
+
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({
+        type: 'note_input',
+        noteId: activeNote.id,
+        content: currentVal
+      }));
+    }
+
+    saveCurrentNoteHttp();
+  } else {
+    setSaveStatus('En línea', 'saved');
+  }
+}
+
+async function saveCurrentNoteHttp() {
+  const activeNote = getActiveNote();
+  if (!activeNote) return;
+  const contentToSave = noteTextarea ? noteTextarea.value : '';
+  const saveTime = Date.now();
+
+  try {
+    const res = await apiFetch(`/api/notes/${activeNote.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: contentToSave })
+    });
+    if (res.ok) {
+      if (lastLocalInputTime <= saveTime) {
+        hasPendingChanges = false;
+        setSaveStatus('Guardado', 'saved');
+      }
+    } else {
+      setSaveStatus('Sin conexión (retenido)', 'error');
+      setSyncStatus('offline');
+    }
+  } catch (err) {
+    setSaveStatus('Sin conexión (retenido)', 'error');
+    setSyncStatus('offline');
   }
 }
 
@@ -389,8 +545,14 @@ function handleRemoteNoteUpdate(data) {
   for (const group of notesStore.groups) {
     const n = group.notes.find(item => item.id === data.noteId);
     if (n) {
-      if (typeof data.content === 'string') n.content = data.content;
-      if (typeof data.title === 'string') n.title = data.title;
+      // Si el usuario está escribiendo activamente en esta nota, no sobreescribir el contenido local
+      if (notesStore.activeNoteId === data.noteId && (hasPendingChanges || document.activeElement === noteTextarea)) {
+        if (typeof data.title === 'string') n.title = data.title;
+        if (noteTextarea) n.content = noteTextarea.value;
+      } else {
+        if (typeof data.content === 'string') n.content = data.content;
+        if (typeof data.title === 'string') n.title = data.title;
+      }
       n.updatedAt = Date.now();
       break;
     }
@@ -398,9 +560,17 @@ function handleRemoteNoteUpdate(data) {
 
   // Si es la nota actualmente abierta en el editor
   if (notesStore.activeNoteId === data.noteId) {
-    if (typeof data.title === 'string' && activeNoteTitleInput.value !== data.title) {
+    if (typeof data.title === 'string' && activeNoteTitleInput.value !== data.title && document.activeElement !== activeNoteTitleInput) {
       activeNoteTitleInput.value = data.title;
     }
+
+    // PROTEGER CONTRA SOBREESCRITURA / GLITCH:
+    // Si el usuario tiene cambios pendientes o está enfocado escribiendo recientemente en el textarea, no sobreescribir su texto
+    const isUserTyping = (document.activeElement === noteTextarea && (Date.now() - lastLocalInputTime < 3500));
+    if (hasPendingChanges || isUserTyping) {
+      return;
+    }
+
     if (typeof data.content === 'string' && noteTextarea.value !== data.content) {
       isReceivingRemoteUpdate = true;
       const start = noteTextarea.selectionStart;
@@ -769,34 +939,31 @@ noteTextarea.addEventListener('input', () => {
   const activeNote = getActiveNote();
   if (!activeNote) return;
 
+  hasPendingChanges = true;
+  lastLocalInputTime = Date.now();
+
   activeNote.content = noteTextarea.value;
   activeNote.updatedAt = Date.now();
   updateNoteStats();
   updateMarkdownPreview();
-  setSaveStatus('Sincronizando...', 'saving');
 
-  // Enviar cambio al instante por WebSocket
+  // Enviar cambio al instante por WebSocket si está abierto
   if (socket && socket.readyState === WebSocket.OPEN) {
+    setSaveStatus('Sincronizando...', 'saving');
     socket.send(JSON.stringify({
       type: 'note_input',
       noteId: activeNote.id,
       content: noteTextarea.value
     }));
+  } else {
+    setSaveStatus('Guardando localmente (sin conexión)...', 'saving');
+    setSyncStatus('offline');
   }
 
   // Guardar en servidor con debounce
   clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(async () => {
-    try {
-      await apiFetch(`/api/notes/${activeNote.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: noteTextarea.value })
-      });
-      setSaveStatus('Guardado', 'saved');
-    } catch (err) {
-      setSaveStatus('Error', 'error');
-    }
+  autoSaveTimer = setTimeout(() => {
+    saveCurrentNoteHttp();
   }, 350);
 });
 
@@ -1457,23 +1624,375 @@ groupModal.addEventListener('click', (e) => {
 });
 
 // ============================================================
-// SECCIÓN DE ARCHIVOS (CON DESCARGA IMPLEMENTADA)
+// SECCIÓN DE ARCHIVOS (CON CARPETAS, SELECCIÓN MÚLTIPLE Y VISTA PREVIA)
 // ============================================================
 
-async function loadFiles() {
+async function loadFiles(folder = currentFilesFolder) {
   try {
-    const res = await apiFetch('/api/files');
+    const folderChanged = folder !== currentFilesFolder;
+    currentFilesFolder = folder || '';
+    if (folderChanged) {
+      selectedFilesSet.clear();
+    }
+    const query = currentFilesFolder ? `?folder=${encodeURIComponent(currentFilesFolder)}` : '';
+    const res = await apiFetch(`/api/files${query}`);
     const data = await res.json();
-    renderFileList(data.files || []);
+    availableFoldersList = data.allFolders || [''];
+    currentFilesList = data.files || [];
+
+    // Mantener selección sólo de archivos que siguen existiendo
+    const existingNames = new Set(currentFilesList.map(f => f.name));
+    selectedFilesSet.forEach(name => {
+      if (!existingNames.has(name)) selectedFilesSet.delete(name);
+    });
+
+    renderBreadcrumbs(currentFilesFolder);
+    renderFileList(currentFilesList, data.folders || [], currentFilesFolder);
+    updateSelectionUI();
   } catch (e) {
     console.error('Error cargando archivos:', e);
   }
 }
 
+function renderBreadcrumbs(currentFolder) {
+  if (!filesBreadcrumbs) return;
+  filesBreadcrumbs.innerHTML = '';
+
+  if (!currentFolder) {
+    if (filesRootBtn) filesRootBtn.classList.add('active');
+    if (currentFolderTitle) currentFolderTitle.textContent = 'Archivos almacenados (Raíz)';
+    return;
+  }
+
+  if (filesRootBtn) filesRootBtn.classList.remove('active');
+  const parts = currentFolder.split('/').filter(Boolean);
+  let accumulatedPath = '';
+
+  if (currentFolderTitle) {
+    currentFolderTitle.textContent = `Carpeta: ${parts[parts.length - 1]}`;
+  }
+
+  parts.forEach((part, index) => {
+    accumulatedPath = accumulatedPath ? `${accumulatedPath}/${part}` : part;
+    const thisPath = accumulatedPath;
+    const isLast = index === parts.length - 1;
+
+    const sep = document.createElement('span');
+    sep.className = 'breadcrumb-separator';
+    sep.textContent = '/';
+    filesBreadcrumbs.appendChild(sep);
+
+    const btn = document.createElement('button');
+    btn.className = `breadcrumb-item ${isLast ? 'active' : ''}`;
+    btn.textContent = part;
+    btn.addEventListener('click', () => {
+      loadFiles(thisPath);
+    });
+    filesBreadcrumbs.appendChild(btn);
+  });
+}
+
+if (filesRootBtn) {
+  filesRootBtn.addEventListener('click', () => {
+    loadFiles('');
+  });
+}
+
 refreshFilesBtn.addEventListener('click', () => {
-  loadFiles();
+  loadFiles(currentFilesFolder);
   showToast('Lista de archivos actualizada');
 });
+
+// Modal Nueva Carpeta
+if (btnNewFolder) {
+  btnNewFolder.addEventListener('click', () => {
+    folderNameInput.value = '';
+    folderModal.classList.remove('hidden');
+    folderNameInput.focus();
+  });
+}
+
+if (btnCloseFolderModal) {
+  btnCloseFolderModal.addEventListener('click', () => folderModal.classList.add('hidden'));
+}
+if (btnCancelFolderModal) {
+  btnCancelFolderModal.addEventListener('click', () => folderModal.classList.add('hidden'));
+}
+
+if (folderForm) {
+  folderForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = folderNameInput.value.trim();
+    if (!name) return;
+
+    try {
+      const res = await apiFetch('/api/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, folder: currentFilesFolder })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        folderModal.classList.add('hidden');
+        showToast(`Carpeta "${name}" creada`);
+        loadFiles(currentFilesFolder);
+      } else {
+        showToast(data.error || 'Error al crear carpeta');
+      }
+    } catch (err) {
+      showToast('Error de red al crear carpeta');
+    }
+  });
+}
+
+// Modal Mover Archivo
+if (btnCloseMoveModal) {
+  btnCloseMoveModal.addEventListener('click', () => moveFileModal.classList.add('hidden'));
+}
+if (btnCancelMoveModal) {
+  btnCancelMoveModal.addEventListener('click', () => moveFileModal.classList.add('hidden'));
+}
+
+function openMoveFileModal(fileNames, sourceFolder) {
+  const names = Array.isArray(fileNames) ? fileNames : [fileNames];
+  if (names.length === 0) return;
+
+  moveModalTargetNames = names;
+  moveFileName.value = names[0];
+  moveFileLabel.textContent = names.length === 1
+    ? `Mover "${names[0]}" a:`
+    : `Mover ${names.length} archivos seleccionados a:`;
+  moveFileTargetFolder.innerHTML = '';
+
+  availableFoldersList.forEach(f => {
+    if (f === sourceFolder) return; // Ya está aquí
+    const opt = document.createElement('option');
+    opt.value = f;
+    opt.textContent = f === '' ? '📁 Raíz (Archivos)' : `📁 ${f}`;
+    moveFileTargetFolder.appendChild(opt);
+  });
+
+  if (moveFileTargetFolder.options.length === 0) {
+    showToast('No hay otras carpetas disponibles. Crea una carpeta primero.');
+    return;
+  }
+
+  moveFileModal.classList.remove('hidden');
+}
+
+if (moveFileForm) {
+  moveFileForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const targetFolder = moveFileTargetFolder.value;
+    if (moveModalTargetNames.length === 0) return;
+
+    try {
+      const res = await apiFetch('/api/files/move-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileNames: moveModalTargetNames,
+          sourceFolder: currentFilesFolder,
+          targetFolder
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        moveFileModal.classList.add('hidden');
+        if (!previewModal.classList.contains('hidden')) {
+          previewModal.classList.add('hidden');
+        }
+        selectedFilesSet.clear();
+        showToast(moveModalTargetNames.length === 1 ? 'Archivo movido con éxito' : `${data.movedCount || moveModalTargetNames.length} archivos movidos con éxito`);
+        loadFiles(currentFilesFolder);
+      } else {
+        showToast(data.error || 'Error al mover archivo(s)');
+      }
+    } catch (err) {
+      showToast('Error de red al mover archivo(s)');
+    }
+  });
+}
+
+// Modal Vista Previa de Documentos
+function closePreviewModal() {
+  previewModal.classList.add('hidden');
+  previewBody.innerHTML = '';
+  currentPreviewIndex = -1;
+}
+
+if (btnClosePreviewModal) {
+  btnClosePreviewModal.addEventListener('click', closePreviewModal);
+}
+
+if (previewModal) {
+  previewModal.addEventListener('click', (e) => {
+    if (e.target === previewModal) {
+      closePreviewModal();
+    }
+  });
+}
+
+if (previewPrevBtn) {
+  previewPrevBtn.addEventListener('click', () => {
+    if (currentPreviewIndex > 0) {
+      openDocumentPreview(currentFilesList[currentPreviewIndex - 1], currentPreviewIndex - 1);
+    }
+  });
+}
+
+if (previewNextBtn) {
+  previewNextBtn.addEventListener('click', () => {
+    if (currentPreviewIndex >= 0 && currentPreviewIndex < currentFilesList.length - 1) {
+      openDocumentPreview(currentFilesList[currentPreviewIndex + 1], currentPreviewIndex + 1);
+    }
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (previewModal.classList.contains('hidden')) return;
+  if (e.key === 'Escape') {
+    closePreviewModal();
+  } else if (e.key === 'ArrowLeft' && currentPreviewIndex > 0) {
+    openDocumentPreview(currentFilesList[currentPreviewIndex - 1], currentPreviewIndex - 1);
+  } else if (e.key === 'ArrowRight' && currentPreviewIndex >= 0 && currentPreviewIndex < currentFilesList.length - 1) {
+    openDocumentPreview(currentFilesList[currentPreviewIndex + 1], currentPreviewIndex + 1);
+  }
+});
+
+async function openDocumentPreview(file, index = -1) {
+  if (index === -1) {
+    index = currentFilesList.findIndex(f => f.name === file.name);
+  }
+  currentPreviewIndex = index;
+
+  if (previewPrevBtn) previewPrevBtn.disabled = currentPreviewIndex <= 0;
+  if (previewNextBtn) previewNextBtn.disabled = currentPreviewIndex < 0 || currentPreviewIndex >= currentFilesList.length - 1;
+
+  const relPath = file.path || file.name;
+  const rawUrl = `${window.location.origin}/api/files/raw?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(token)}`;
+  const downloadUrl = `${rawUrl}&download=1`;
+
+  previewFileName.textContent = file.name;
+  previewFileMeta.textContent = `${formatBytes(file.size)} • ${new Date(file.mtime).toLocaleString()}`;
+  previewDownloadBtn.href = downloadUrl;
+  previewDownloadBtn.setAttribute('download', file.name);
+
+  if (previewCopyLinkBtn) {
+    previewCopyLinkBtn.onclick = () => {
+      navigator.clipboard.writeText(rawUrl).then(() => {
+        showToast('Enlace copiado al portapapeles');
+      }).catch(() => {
+        showToast('No se pudo copiar');
+      });
+    };
+  }
+
+  if (previewMoveBtn) {
+    previewMoveBtn.onclick = () => {
+      openMoveFileModal([file.name], currentFilesFolder);
+    };
+  }
+
+  if (previewDeleteBtn) {
+    previewDeleteBtn.onclick = async () => {
+      if (!confirm(`¿Eliminar ${file.name}?`)) return;
+      try {
+        const query = currentFilesFolder ? `?folder=${encodeURIComponent(currentFilesFolder)}` : '';
+        const res = await apiFetch(`/api/files/${encodeURIComponent(file.name)}${query}`, {
+          method: 'DELETE'
+        });
+        if (res.ok) {
+          showToast('Archivo eliminado');
+          closePreviewModal();
+          loadFiles(currentFilesFolder);
+        } else {
+          showToast('Error al eliminar archivo');
+        }
+      } catch (err) {
+        showToast('Error al procesar eliminación');
+      }
+    };
+  }
+
+  previewBody.innerHTML = '<div class="preview-unsupported">Cargando vista previa...</div>';
+  previewModal.classList.remove('hidden');
+
+  const ext = file.name.split('.').pop().toLowerCase();
+
+  // Imágenes
+  if (isImageFile(file.name)) {
+    previewFileIcon.textContent = '🖼️';
+    previewBody.innerHTML = `<img src="${rawUrl}" alt="${file.name}">`;
+    return;
+  }
+
+  // PDFs
+  if (ext === 'pdf') {
+    previewFileIcon.textContent = '📄';
+    previewBody.innerHTML = `<iframe src="${rawUrl}#toolbar=1" title="${file.name}"></iframe>`;
+    return;
+  }
+
+  // Archivos de audio o video
+  if (/\.(mp3|wav|ogg|m4a)$/i.test(file.name)) {
+    previewFileIcon.textContent = '🎵';
+    previewBody.innerHTML = `<audio controls style="width: 80%; max-width: 500px;" src="${rawUrl}"></audio>`;
+    return;
+  }
+  if (/\.(mp4|webm|ogv)$/i.test(file.name)) {
+    previewFileIcon.textContent = '🎬';
+    previewBody.innerHTML = `<video controls style="max-width: 90%; max-height: 90%;" src="${rawUrl}"></video>`;
+    return;
+  }
+
+  // Documentos de texto, código y markdown
+  const textExtensions = ['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'ts', 'jsx', 'tsx', 'html', 'css', 'scss', 'xml', 'yaml', 'yml', 'sh', 'bash', 'ps1', 'bat', 'sql', 'py', 'java', 'c', 'cpp', 'h', 'cs', 'php', 'env', 'log', 'ini', 'toml'];
+  if (textExtensions.includes(ext) || file.mime?.startsWith('text/')) {
+    if (ext === 'md' || ext === 'markdown') {
+      previewFileIcon.textContent = '📝';
+    } else if (['js', 'ts', 'json', 'html', 'css', 'py', 'sql', 'sh', 'ps1'].includes(ext)) {
+      previewFileIcon.textContent = '💻';
+    } else {
+      previewFileIcon.textContent = '📋';
+    }
+
+    try {
+      const resp = await fetch(rawUrl);
+      if (!resp.ok) throw new Error('No se pudo cargar el archivo');
+      const text = await resp.text();
+
+      if (ext === 'md' || ext === 'markdown') {
+        previewBody.innerHTML = `
+          <div class="preview-text-container preview-markdown-body">
+            ${renderMarkdown(text)}
+          </div>
+        `;
+      } else {
+        const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        previewBody.innerHTML = `
+          <div class="preview-text-container">
+            <pre class="preview-code-block"><code>${escaped}</code></pre>
+          </div>
+        `;
+      }
+    } catch (err) {
+      previewBody.innerHTML = `<div class="preview-unsupported">Error al cargar contenido de texto: ${err.message}</div>`;
+    }
+    return;
+  }
+
+  // Archivos no compatibles directamente para previsualización en el navegador
+  previewFileIcon.textContent = '📦';
+  previewBody.innerHTML = `
+    <div class="preview-unsupported">
+      <svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+      <p style="font-size: 1.05rem; font-weight: 600; color: #fff; margin-bottom: 0.5rem;">No hay vista previa directa disponible para este tipo de archivo (.${ext})</p>
+      <p style="font-size: 0.85rem; margin-bottom: 1.2rem;">Puedes descargarlo y abrirlo en tu aplicación local.</p>
+      <a class="btn-primary" href="${downloadUrl}" download="${file.name}">Descargar archivo</a>
+    </div>
+  `;
+}
 
 function formatBytes(bytes, decimals = 1) {
   if (!+bytes) return '0 B';
@@ -1488,25 +2007,221 @@ function isImageFile(fileName) {
   return /\.(jpe?g|png|gif|webp|svg|bmp|ico)$/i.test(fileName);
 }
 
-function renderFileList(files) {
+function getFileIcon(fileName) {
+  const ext = fileName.split('.').pop().toLowerCase();
+  if (isImageFile(fileName)) return '🖼️';
+  if (ext === 'pdf') return '📄';
+  if (['doc', 'docx', 'odt'].includes(ext)) return '📝';
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return '📊';
+  if (['ppt', 'pptx'].includes(ext)) return '📽️';
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return '🗜️';
+  if (['js', 'ts', 'py', 'json', 'html', 'css', 'sh', 'sql'].includes(ext)) return '💻';
+  if (['mp3', 'wav', 'ogg'].includes(ext)) return '🎵';
+  if (['mp4', 'mkv', 'webm', 'mov'].includes(ext)) return '🎬';
+  return '📄';
+}
+
+function setFilesViewSize(size) {
+  const validSizes = ['sm', 'md', 'lg', 'xl'];
+  const chosen = validSizes.includes(size) ? size : 'md';
+  if (filesList) {
+    filesList.classList.remove('size-sm', 'size-md', 'size-lg', 'size-xl');
+    filesList.classList.add(`size-${chosen}`);
+  }
+  viewSizeButtons.forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.size === chosen);
+  });
+  localStorage.setItem('notepad_files_view_size', chosen);
+}
+
+if (viewSizeButtons && viewSizeButtons.length > 0) {
+  viewSizeButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      setFilesViewSize(btn.dataset.size);
+    });
+  });
+  setFilesViewSize(localStorage.getItem('notepad_files_view_size') || 'md');
+}
+
+function updateSelectionUI() {
+  const count = selectedFilesSet.size;
+  if (count > 0) {
+    filesSelectionBar.classList.remove('hidden');
+    filesList.classList.add('selection-active');
+    selectionCountBadge.textContent = count;
+    selectionCountText.textContent = count === 1 ? 'archivo seleccionado' : 'archivos seleccionados';
+  } else {
+    filesSelectionBar.classList.add('hidden');
+    filesList.classList.remove('selection-active');
+  }
+
+  if (btnSelectAllFiles) {
+    const allSelected = currentFilesList.length > 0 && count === currentFilesList.length;
+    btnSelectAllFiles.querySelector('span').textContent = allSelected ? 'Deseleccionar' : 'Seleccionar todo';
+  }
+}
+
+function toggleFileSelection(fileName, cardEl, checkboxEl) {
+  if (selectedFilesSet.has(fileName)) {
+    selectedFilesSet.delete(fileName);
+    cardEl.classList.remove('selected');
+    checkboxEl.checked = false;
+  } else {
+    selectedFilesSet.add(fileName);
+    cardEl.classList.add('selected');
+    checkboxEl.checked = true;
+  }
+  updateSelectionUI();
+}
+
+if (btnSelectAllFiles) {
+  btnSelectAllFiles.addEventListener('click', () => {
+    if (currentFilesList.length === 0) return;
+    const allSelected = selectedFilesSet.size === currentFilesList.length;
+    if (allSelected) {
+      selectedFilesSet.clear();
+    } else {
+      currentFilesList.forEach(f => selectedFilesSet.add(f.name));
+    }
+    document.querySelectorAll('.file-card').forEach(card => {
+      const name = card.dataset.filename;
+      const cb = card.querySelector('.file-select-checkbox');
+      const isSel = selectedFilesSet.has(name);
+      card.classList.toggle('selected', isSel);
+      if (cb) cb.checked = isSel;
+    });
+    updateSelectionUI();
+  });
+}
+
+if (btnClearSelection) {
+  btnClearSelection.addEventListener('click', () => {
+    selectedFilesSet.clear();
+    document.querySelectorAll('.file-card.selected').forEach(card => {
+      card.classList.remove('selected');
+      const cb = card.querySelector('.file-select-checkbox');
+      if (cb) cb.checked = false;
+    });
+    updateSelectionUI();
+  });
+}
+
+if (btnBatchDownload) {
+  btnBatchDownload.addEventListener('click', () => {
+    const selected = currentFilesList.filter(f => selectedFilesSet.has(f.name));
+    if (selected.length === 0) return;
+
+    selected.forEach((file, idx) => {
+      setTimeout(() => {
+        const relPath = file.path || file.name;
+        const downloadUrl = `${window.location.origin}/api/files/raw?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(token)}&download=1`;
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }, idx * 250);
+    });
+    showToast(`Descargando ${selected.length} archivo(s)...`);
+  });
+}
+
+if (btnBatchMove) {
+  btnBatchMove.addEventListener('click', () => {
+    const names = Array.from(selectedFilesSet);
+    if (names.length === 0) return;
+    openMoveFileModal(names, currentFilesFolder);
+  });
+}
+
+if (btnBatchDelete) {
+  btnBatchDelete.addEventListener('click', async () => {
+    const names = Array.from(selectedFilesSet);
+    if (names.length === 0) return;
+    if (!confirm(`¿Eliminar ${names.length} archivo(s) seleccionado(s)?`)) return;
+
+    try {
+      const res = await apiFetch('/api/files/delete-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileNames: names, folder: currentFilesFolder })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        selectedFilesSet.clear();
+        showToast(`${data.deletedCount || names.length} archivo(s) eliminado(s)`);
+        loadFiles(currentFilesFolder);
+      } else {
+        showToast(data.error || 'Error al eliminar archivos');
+      }
+    } catch (err) {
+      showToast('Error de red al eliminar archivos');
+    }
+  });
+}
+
+function renderFileList(files, folders = [], currentFolder = '') {
   filesBadge.textContent = files.length;
   filesList.innerHTML = '';
 
-  if (files.length === 0) {
-    filesList.innerHTML = `<div class="empty-files-msg">No hay archivos subidos aún. Arrastra archivos arriba para compartirlos.</div>`;
+  if (folders.length === 0 && files.length === 0) {
+    filesList.innerHTML = `<div class="empty-files-msg">Esta carpeta está vacía. Arrastra archivos aquí o pulsa "Subir" para agregarlos.</div>`;
     return;
   }
 
-  files.forEach(file => {
+  // Renderizar carpetas primero
+  folders.forEach(folder => {
+    const card = document.createElement('div');
+    card.className = 'folder-card';
+    card.innerHTML = `
+      <div class="folder-card-main" title="Abrir carpeta ${folder.name}">
+        <svg class="folder-icon" width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+        <span class="folder-name">${folder.name}</span>
+      </div>
+      <button class="folder-delete-btn" title="Eliminar carpeta y su contenido">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+      </button>
+    `;
+
+    card.querySelector('.folder-card-main').addEventListener('click', () => {
+      loadFiles(folder.path);
+    });
+
+    card.querySelector('.folder-delete-btn').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (confirm(`¿Eliminar la carpeta "${folder.name}" y todo su contenido?`)) {
+        try {
+          const res = await apiFetch(`/api/folders?folder=${encodeURIComponent(folder.path)}`, {
+            method: 'DELETE'
+          });
+          if (res.ok) {
+            showToast(`Carpeta "${folder.name}" eliminada`);
+            loadFiles(currentFolder);
+          } else {
+            showToast('Error al eliminar la carpeta');
+          }
+        } catch (err) {
+          showToast('Error al procesar eliminación');
+        }
+      }
+    });
+
+    filesList.appendChild(card);
+  });
+
+  // Renderizar archivos sin botones permanentes (clic para previsualizar, checkbox para seleccionar)
+  files.forEach((file, index) => {
     const isImg = isImageFile(file.name);
-    // URL normal (para ver o incrustar)
-    const fileUrl = `${window.location.origin}/api/files/${encodeURIComponent(file.name)}?token=${encodeURIComponent(token)}`;
-    // URL forzada a descarga mediante parámetro download=1
-    const fileDownloadUrl = `${window.location.origin}/api/files/${encodeURIComponent(file.name)}?token=${encodeURIComponent(token)}&download=1`;
+    const relPath = file.path || file.name;
+    const fileUrl = `${window.location.origin}/api/files/raw?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(token)}`;
     const dateStr = new Date(file.mtime).toLocaleString();
+    const isSelected = selectedFilesSet.has(file.name);
 
     const card = document.createElement('div');
-    card.className = 'file-card';
+    card.className = `file-card${isSelected ? ' selected' : ''}`;
+    card.dataset.filename = file.name;
+    card.title = `${file.name} (${formatBytes(file.size)} · ${dateStr})`;
 
     let previewHtml = '';
     if (isImg) {
@@ -1515,69 +2230,41 @@ function renderFileList(files) {
           <img src="${fileUrl}" alt="${file.name}" loading="lazy">
         </div>`;
     } else {
+      const ext = file.name.split('.').pop().toUpperCase();
       previewHtml = `
         <div class="file-preview">
-          <svg class="file-placeholder-icon" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+          <div style="display: flex; flex-direction: column; align-items: center; gap: 0.35rem;">
+            <span style="font-size: 2.5rem;">${getFileIcon(file.name)}</span>
+            <span style="font-size: 0.75rem; font-weight: 700; color: var(--text-dim); text-transform: uppercase;">.${ext}</span>
+          </div>
         </div>`;
     }
 
     card.innerHTML = `
+      <label class="file-select-checkbox-wrap" title="Seleccionar archivo">
+        <input type="checkbox" class="file-select-checkbox" ${isSelected ? 'checked' : ''}>
+      </label>
       ${previewHtml}
-      <div class="file-info">
-        <div class="file-name" title="${file.name}">${file.name}</div>
-        <div class="file-meta">
-          <span>${formatBytes(file.size)}</span>
-          <span>${dateStr}</span>
-        </div>
-        <div class="file-actions">
-          <button class="file-btn btn-copy" data-url="${fileUrl}" title="Copiar enlace directo">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            Enlace
-          </button>
-          <a class="file-btn" href="${fileUrl}" target="_blank" rel="noopener noreferrer" title="Abrir en pestaña nueva">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
-            Abrir
-          </a>
-          <a class="file-btn btn-download" href="${fileDownloadUrl}" download="${file.name}" title="Descargar archivo directamente">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            Descargar
-          </a>
-          <button class="file-btn btn-delete" data-filename="${file.name}" title="Eliminar archivo">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-            Borrar
-          </button>
-        </div>
-      </div>
     `;
 
-    // Botón Copiar enlace
-    card.querySelector('.btn-copy').addEventListener('click', (e) => {
-      const url = e.currentTarget.getAttribute('data-url');
-      navigator.clipboard.writeText(url).then(() => {
-        showToast('Enlace copiado al portapapeles');
-      }).catch(() => {
-        showToast('No se pudo copiar');
-      });
+    const checkboxWrap = card.querySelector('.file-select-checkbox-wrap');
+    const checkbox = card.querySelector('.file-select-checkbox');
+
+    checkboxWrap.addEventListener('click', (e) => {
+      e.stopPropagation();
     });
 
-    // Botón Borrar
-    card.querySelector('.btn-delete').addEventListener('click', async (e) => {
-      const fileName = e.currentTarget.getAttribute('data-filename');
-      if (confirm(`¿Eliminar ${fileName}?`)) {
-        try {
-          const res = await apiFetch(`/api/files/${encodeURIComponent(fileName)}`, {
-            method: 'DELETE'
-          });
-          if (res.ok) {
-            showToast('Archivo eliminado');
-            loadFiles();
-          } else {
-            showToast('Error al eliminar archivo');
-          }
-        } catch (err) {
-          showToast('Error al procesar eliminación');
-        }
+    checkbox.addEventListener('change', () => {
+      toggleFileSelection(file.name, card, checkbox);
+    });
+
+    card.addEventListener('click', (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        e.preventDefault();
+        toggleFileSelection(file.name, card, checkbox);
+        return;
       }
+      openDocumentPreview(file, index);
     });
 
     filesList.appendChild(card);
@@ -1592,13 +2279,17 @@ async function uploadFiles(files, onDone = null) {
   for (let i = 0; i < files.length; i++) {
     formData.append('files', files[i]);
   }
+  if (currentFilesFolder) {
+    formData.append('folder', currentFilesFolder);
+  }
 
   uploadProgressContainer.classList.remove('hidden');
   uploadProgressFill.style.width = '0%';
   uploadProgressText.textContent = `Subiendo ${files.length} archivo(s)...`;
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/upload', true);
+  const uploadUrl = currentFilesFolder ? `/api/upload?folder=${encodeURIComponent(currentFilesFolder)}` : '/api/upload';
+  xhr.open('POST', uploadUrl, true);
   xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
   xhr.upload.onprogress = (e) => {
@@ -1613,7 +2304,7 @@ async function uploadFiles(files, onDone = null) {
     uploadProgressContainer.classList.add('hidden');
     if (xhr.status === 200) {
       showToast('Archivos subidos con éxito');
-      loadFiles();
+      loadFiles(currentFilesFolder);
       let respData = null;
       try {
         respData = JSON.parse(xhr.responseText);
@@ -1707,12 +2398,20 @@ document.addEventListener('paste', async (e) => {
   }
 });
 
-// Eventos Dropzone
+// Eventos Dropzone (barra compacta + toda la sección de archivos)
 ['dragenter', 'dragover'].forEach(eventName => {
   dropzone.addEventListener(eventName, (e) => {
     e.preventDefault();
     e.stopPropagation();
     dropzone.classList.add('dragover');
+  });
+  sectionFiles.addEventListener(eventName, (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+      sectionFiles.classList.add('dragover-section');
+      dropzone.classList.add('dragover');
+    }
   });
 });
 
@@ -1722,12 +2421,32 @@ document.addEventListener('paste', async (e) => {
     e.stopPropagation();
     dropzone.classList.remove('dragover');
   });
+  sectionFiles.addEventListener(eventName, (e) => {
+    if (eventName === 'drop' || !sectionFiles.contains(e.relatedTarget)) {
+      sectionFiles.classList.remove('dragover-section');
+      dropzone.classList.remove('dragover');
+    }
+  });
+});
+
+dropzone.addEventListener('click', (e) => {
+  if (e.target.closest('label') || e.target === fileInput) return;
+  fileInput.click();
 });
 
 dropzone.addEventListener('drop', (e) => {
-  const dt = e.dataTransfer;
-  const files = dt.files;
-  uploadFiles(files);
+  const files = e.dataTransfer ? e.dataTransfer.files : null;
+  if (files && files.length > 0) uploadFiles(files);
+});
+
+sectionFiles.addEventListener('drop', (e) => {
+  if (e.target.closest('#dropzone')) return;
+  const files = e.dataTransfer ? e.dataTransfer.files : null;
+  if (files && files.length > 0) {
+    e.preventDefault();
+    e.stopPropagation();
+    uploadFiles(files);
+  }
 });
 
 fileInput.addEventListener('change', (e) => {
@@ -1744,7 +2463,12 @@ async function loadKanbanData() {
     const res = await apiFetch('/api/kanban');
     if (!res.ok) return;
     const data = await res.json();
-    kanbanTasks = Array.isArray(data.tasks) ? data.tasks : [];
+    const seen = new Set();
+    kanbanTasks = (Array.isArray(data.tasks) ? data.tasks : []).filter(t => {
+      if (!t || !t.id || seen.has(t.id)) return false;
+      seen.add(t.id);
+      return true;
+    });
     updateKanbanStats();
     if (currentTab === 'kanban') {
       renderKanbanBoard();
@@ -1804,6 +2528,14 @@ function formatTaskDueDate(dateStr) {
 
 function renderKanbanBoard() {
   if (!columnCardsTodo || !columnCardsProgress || !columnCardsDone) return;
+
+  // Filtrar posibles duplicados por id
+  const seenIds = new Set();
+  kanbanTasks = kanbanTasks.filter(t => {
+    if (!t || !t.id || seenIds.has(t.id)) return false;
+    seenIds.add(t.id);
+    return true;
+  });
 
   const query = (kanbanSearchInput ? kanbanSearchInput.value : '').toLowerCase().trim();
   const priorityFilter = kanbanPriorityFilter ? kanbanPriorityFilter.value : 'all';
@@ -2112,8 +2844,12 @@ function closeTaskModal() {
   taskForm.reset();
 }
 
+let isSubmittingTask = false;
+
 taskForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (isSubmittingTask) return;
+
   const title = taskTitleInput.value.trim();
   if (!title) return;
 
@@ -2122,11 +2858,16 @@ taskForm.addEventListener('submit', async (e) => {
   const priority = taskPrioritySelect.value;
   const dueDate = taskDueDateInput.value;
 
+  isSubmittingTask = true;
+  const submitBtn = document.getElementById('btn-save-task-modal');
+  if (submitBtn) {
+    submitBtn.disabled = true;
+  }
+
   closeTaskModal();
 
-  if (taskModalContext.mode === 'create') {
-    // Crear nueva tarea
-    try {
+  try {
+    if (taskModalContext.mode === 'create') {
       const res = await apiFetch('/api/kanban/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2134,22 +2875,23 @@ taskForm.addEventListener('submit', async (e) => {
       });
       if (res.ok) {
         const newTask = await res.json();
-        kanbanTasks.push(newTask);
+        // Evitar duplicar si la tarea ya fue recibida por WebSocket o evento concurrente
+        const existingIdx = kanbanTasks.findIndex(t => t.id === newTask.id);
+        if (existingIdx === -1) {
+          kanbanTasks.push(newTask);
+        } else {
+          kanbanTasks[existingIdx] = newTask;
+        }
         renderKanbanBoard();
         showToast('Tarea creada con éxito');
       } else {
         showToast('Error al crear tarea');
       }
-    } catch (err) {
-      showToast('Error de conexión al crear tarea');
-    }
-  } else if (taskModalContext.mode === 'edit') {
-    // Editar tarea existente
-    const taskId = taskModalContext.taskId;
-    const task = kanbanTasks.find(t => t.id === taskId);
-    if (!task) return;
+    } else if (taskModalContext.mode === 'edit') {
+      const taskId = taskModalContext.taskId;
+      const task = kanbanTasks.find(t => t.id === taskId);
+      if (!task) return;
 
-    try {
       const res = await apiFetch(`/api/kanban/tasks/${encodeURIComponent(taskId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -2166,8 +2908,13 @@ taskForm.addEventListener('submit', async (e) => {
       } else {
         showToast('Error al actualizar tarea');
       }
-    } catch (err) {
-      showToast('Error de conexión al actualizar tarea');
+    }
+  } catch (err) {
+    showToast('Error de conexión');
+  } finally {
+    isSubmittingTask = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
     }
   }
 });
@@ -2238,6 +2985,18 @@ if (kanbanPriorityFilter) {
 
 // Inicializar zonas drop del Kanban
 setupKanbanDropZones();
+
+// Eventos de conectividad de red del navegador
+window.addEventListener('online', () => {
+  setSyncStatus('connecting');
+  connectWebSocket();
+  syncPendingChanges();
+});
+
+window.addEventListener('offline', () => {
+  setSyncStatus('offline');
+  setSaveStatus('Sin conexión', 'error');
+});
 
 // Arrancar comprobación de auth al cargar DOM
 window.addEventListener('DOMContentLoaded', initApp);
