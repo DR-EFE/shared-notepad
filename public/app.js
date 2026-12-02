@@ -154,7 +154,7 @@ const groupForm = document.getElementById('group-form');
 const groupNameInput = document.getElementById('group-name-input');
 const btnCloseGroupModal = document.getElementById('btn-close-group-modal');
 const btnCancelGroupModal = document.getElementById('btn-cancel-group-modal');
-let groupModalContext = { mode: 'create', groupId: null };
+let groupModalContext = { mode: 'create', groupId: null, parentId: null };
 
 // Elementos del Tablero Kanban
 const kanbanBadge = document.getElementById('kanban-badge');
@@ -716,7 +716,13 @@ function selectNote(noteId) {
 
   notesStore.activeNoteId = note.id;
   if (group) {
-    expandedGroups.add(group.id);
+    const seen = new Set();
+    let current = group;
+    while (current && !seen.has(current.id)) {
+      expandedGroups.add(current.id);
+      seen.add(current.id);
+      current = notesStore.groups.find(candidate => candidate.id === current.parentId);
+    }
   }
 
   // Asignar en editor
@@ -1260,7 +1266,20 @@ function renderSidebar(filterQuery = '') {
     return;
   }
 
-  notesStore.groups.forEach(group => {
+  const groupsById = new Map(notesStore.groups.map(group => [group.id, group]));
+  const childrenOf = parentId => notesStore.groups.filter(group =>
+    (group.parentId && groupsById.has(group.parentId) && group.parentId !== group.id ? group.parentId : null) === parentId);
+  const matches = (group, visited = new Set()) => {
+    if (visited.has(group.id)) return false;
+    visited.add(group.id);
+    if (group.name.toLowerCase().includes(filterQuery) || group.notes.some(note =>
+      (note.title || '').toLowerCase().includes(filterQuery) || (note.content || '').toLowerCase().includes(filterQuery))) return true;
+    return childrenOf(group.id).some(child => matches(child, new Set(visited)));
+  };
+  const renderGroup = (group, container, ancestors = new Set()) => {
+    if (ancestors.has(group.id) || (filterQuery && !matches(group))) return;
+    const nextAncestors = new Set(ancestors);
+    nextAncestors.add(group.id);
     const isExpanded = expandedGroups.has(group.id) || !!filterQuery;
     
     // Filtrado si hay búsqueda
@@ -1272,7 +1291,7 @@ function renderSidebar(filterQuery = '') {
           (n.title || '').toLowerCase().includes(filterQuery) ||
           (n.content && n.content.toLowerCase().includes(filterQuery))
         );
-        if (visibleNotes.length === 0) return; // ocultar grupo entero si nada coincide
+        // Mantener visible el grupo si coincide algún subgrupo.
       }
     }
 
@@ -1289,13 +1308,14 @@ function renderSidebar(filterQuery = '') {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"></polyline></svg>
         </span>
         <svg class="group-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-        <span class="group-name" title="${group.name}">${group.name}</span>
+        <span class="group-name" title="${escapeHtml(group.name)}">${escapeHtml(group.name)}</span>
         <span class="group-badge">${group.notes.length}</span>
       </div>
       <div class="group-header-actions" onclick="event.stopPropagation()">
         <button class="btn-icon-subtle btn-add-note-inline" title="Añadir nueva página a este grupo">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
         </button>
+        <button class="btn-icon-subtle btn-add-subgroup" title="Crear subgrupo dentro de este grupo" aria-label="Crear subgrupo dentro de ${escapeHtml(group.name)}">📁+</button>
         <button class="btn-icon-subtle btn-rename-group" title="Renombrar grupo">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
         </button>
@@ -1318,6 +1338,9 @@ function renderSidebar(filterQuery = '') {
     // Botón añadir nota al grupo
     groupHeader.querySelector('.btn-add-note-inline').addEventListener('click', () => {
       createNewNoteInGroup(group.id);
+    });
+    groupHeader.querySelector('.btn-add-subgroup').addEventListener('click', () => {
+      openGroupModal('create', null, '', group.id);
     });
 
     // Botón renombrar grupo
@@ -1372,8 +1395,13 @@ function renderSidebar(filterQuery = '') {
     }
 
     groupEl.appendChild(notesSublist);
-    groupsListEl.appendChild(groupEl);
-  });
+    const children = document.createElement('div');
+    children.className = 'group-children';
+    childrenOf(group.id).forEach(child => renderGroup(child, children, nextAncestors));
+    groupEl.appendChild(children);
+    container.appendChild(groupEl);
+  };
+  childrenOf(null).forEach(group => renderGroup(group, groupsListEl));
 }
 
 // Crear nueva nota en un grupo
@@ -1408,6 +1436,10 @@ async function deleteGroupConfirm(groupId, groupName) {
     try {
       const res = await apiFetch(`/api/groups/${groupId}`, { method: 'DELETE' });
       const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Error al eliminar grupo');
+        return;
+      }
       showToast('Grupo eliminado');
       if (data.activeNoteId) {
         selectNote(data.activeNoteId);
@@ -1571,9 +1603,10 @@ function escapeHtml(text) {
 // MODAL DE CREAR / RENOMBRAR GRUPO
 // ============================================================
 
-function openGroupModal(mode = 'create', groupId = null, currentName = '') {
-  groupModalContext = { mode, groupId };
-  modalGroupTitle.textContent = mode === 'create' ? 'Nuevo Grupo de Notas' : 'Renombrar Grupo de Notas';
+function openGroupModal(mode = 'create', groupId = null, currentName = '', parentId = null) {
+  groupModalContext = { mode, groupId, parentId };
+  const parent = notesStore.groups.find(group => group.id === parentId);
+  modalGroupTitle.textContent = mode === 'create' ? (parent ? `Nuevo subgrupo en ${parent.name}` : 'Nuevo Grupo de Notas') : 'Renombrar Grupo de Notas';
   groupNameInput.value = currentName || '';
   groupModal.classList.remove('hidden');
   setTimeout(() => groupNameInput.focus(), 100);
@@ -1597,10 +1630,13 @@ groupForm.addEventListener('submit', async (e) => {
       const res = await apiFetch('/api/groups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name })
+        body: JSON.stringify({ name, parentId: groupModalContext.parentId })
       });
+      if (!res.ok) throw new Error('No se pudo crear el grupo');
       const newGroup = await res.json();
       expandedGroups.add(newGroup.id);
+      if (groupModalContext.parentId) expandedGroups.add(groupModalContext.parentId);
+      renderSidebar(sidebarSearchInput.value.trim().toLowerCase());
       showToast(`Grupo "${name}" creado`);
     } else {
       await apiFetch(`/api/groups/${groupModalContext.groupId}`, {
@@ -2343,45 +2379,67 @@ function insertTextAtCursor(textarea, text) {
   textarea.focus();
 }
 
-// Pegado directo de capturas de pantalla / imágenes (Ctrl + V)
+// Pegado directo de archivos del portapapeles (Ctrl + V).
+// Los navegadores exponen capturas como imágenes; si el sistema también expone
+// archivos copiados desde el explorador, se aceptan aquí sin limitar el tipo.
 document.addEventListener('paste', async (e) => {
   // Ignorar si el usuario no ha iniciado sesión
   if (!appScreen || appScreen.classList.contains('hidden')) return;
 
   const clipboardData = e.clipboardData || window.clipboardData;
-  if (!clipboardData || !clipboardData.items) return;
+  if (!clipboardData) return;
 
-  const items = clipboardData.items;
+  const pastedFiles = [];
+  const seenFiles = new Set();
+  const addPastedFile = (file) => {
+    if (!file) return;
+    const identity = `${file.name}:${file.size}:${file.type}:${file.lastModified || ''}`;
+    if (seenFiles.has(identity)) return;
+    seenFiles.add(identity);
+    pastedFiles.push(file);
+  };
+
+  // Algunos navegadores llenan `files` para archivos copiados desde el sistema.
+  Array.from(clipboardData.files || []).forEach(addPastedFile);
+
+  const items = clipboardData.items || [];
   const imageFiles = [];
 
   for (let i = 0; i < items.length; i++) {
-    if (items[i].type.indexOf('image') !== -1) {
+    if (items[i].kind === 'file') {
       const blob = items[i].getAsFile();
-      if (blob) {
-        const now = new Date();
-        const y = now.getFullYear();
-        const m = String(now.getMonth() + 1).padStart(2, '0');
-        const d = String(now.getDate()).padStart(2, '0');
-        const h = String(now.getHours()).padStart(2, '0');
-        const min = String(now.getMinutes()).padStart(2, '0');
-        const s = String(now.getSeconds()).padStart(2, '0');
-        const ext = blob.type.split('/')[1] || 'png';
-        const fileName = `captura_${y}${m}${d}_${h}${min}${s}.${ext}`;
-        const file = new File([blob], fileName, { type: blob.type });
-        imageFiles.push(file);
+      if (blob && items[i].type.indexOf('image') !== -1) {
+        // Si el navegador ya entregó el archivo con nombre, reutilizarlo.
+        let imageFile = pastedFiles.find(file => file.size === blob.size && file.type === blob.type);
+        if (!imageFile) {
+          const now = new Date();
+          const y = now.getFullYear();
+          const m = String(now.getMonth() + 1).padStart(2, '0');
+          const d = String(now.getDate()).padStart(2, '0');
+          const h = String(now.getHours()).padStart(2, '0');
+          const min = String(now.getMinutes()).padStart(2, '0');
+          const s = String(now.getSeconds()).padStart(2, '0');
+          const ext = blob.type.split('/')[1] || 'png';
+          const fileName = `captura_${y}${m}${d}_${h}${min}${s}.${ext}`;
+          imageFile = new File([blob], fileName, { type: blob.type });
+          addPastedFile(imageFile);
+        }
+        imageFiles.push(imageFile);
+      } else {
+        addPastedFile(blob);
       }
     }
   }
 
-  if (imageFiles.length > 0) {
-    // Si el usuario tenía foco en el editor de texto, prevenir que se peguen caracteres binarios o cadenas raw
-    if (document.activeElement === noteTextarea) {
-      e.preventDefault();
-    }
-    showToast('Subiendo captura de pantalla...');
+  if (pastedFiles.length > 0) {
+    // Evitar pegar una representación de texto del archivo en el editor.
+    e.preventDefault();
+    showToast(imageFiles.length === pastedFiles.length
+      ? 'Subiendo captura de pantalla...'
+      : `Subiendo ${pastedFiles.length} archivo(s) pegado(s)...`);
 
-    uploadFiles(imageFiles, (uploaded) => {
-      if (uploaded && uploaded.length > 0) {
+    uploadFiles(pastedFiles, (uploaded) => {
+      if (imageFiles.length > 0 && uploaded && uploaded.length > 0) {
         const first = uploaded[0];
         const fileUrl = `${window.location.origin}/api/files/${encodeURIComponent(first.name)}?token=${encodeURIComponent(token)}`;
 

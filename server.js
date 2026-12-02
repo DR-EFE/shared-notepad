@@ -456,12 +456,20 @@ app.post('/api/restore-backup', (req, res) => {
 app.post('/api/groups', (req, res) => {
   const notesStore = getNotesStore(req);
   const name = (req.body.name || '').trim();
+  const parentId = req.body.parentId == null ? null : req.body.parentId;
+  if (parentId !== null && typeof parentId !== 'string') {
+    return res.status(400).json({ error: 'Grupo padre inválido' });
+  }
   if (!name) {
     return res.status(400).json({ error: 'El nombre del grupo es obligatorio' });
+  }
+  if (parentId && !notesStore.groups.some(group => group.id === parentId)) {
+    return res.status(400).json({ error: 'El grupo padre no existe' });
   }
   const newGroup = {
     id: 'group_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
     name,
+    parentId,
     createdAt: Date.now(),
     notes: []
   };
@@ -497,6 +505,9 @@ app.delete('/api/groups/:id', (req, res) => {
   }
   if (notesStore.groups.length <= 1) {
     return res.status(400).json({ error: 'No se puede eliminar el único grupo existente' });
+  }
+  if (notesStore.groups.some(group => group.parentId === req.params.id)) {
+    return res.status(400).json({ error: 'El grupo contiene subgrupos. Elimínalos o muévelos primero.' });
   }
   notesStore.groups.splice(index, 1);
 

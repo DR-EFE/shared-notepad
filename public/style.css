@@ -460,6 +460,7 @@ body {
 /* App Main Views */
 .app-main {
   flex: 1;
+  min-height: 0;
   display: flex;
   overflow: hidden;
   position: relative;
@@ -469,6 +470,7 @@ body {
   display: none;
   width: 100%;
   height: 100%;
+  min-height: 0;
   flex-direction: column;
 }
 
@@ -488,12 +490,15 @@ body {
   display: flex;
   width: 100%;
   height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
 /* Sidebar */
 .notes-sidebar {
   width: 290px;
+  height: 100%;
+  min-height: 0;
   background: var(--bg-card);
   border-right: 1px solid var(--border-color);
   display: flex;
@@ -567,7 +572,14 @@ body {
 
 .sidebar-groups-list {
   flex: 1;
+  height: 0;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
   padding: 0.65rem 0.5rem;
   display: flex;
   flex-direction: column;
@@ -576,6 +588,7 @@ body {
 
 /* Item de Grupo */
 .group-item {
+  flex-shrink: 0;
   border-radius: 8px;
   overflow: hidden;
   transition: background-color 0.2s;
@@ -610,7 +623,7 @@ body {
   display: inline-flex;
 }
 
-.group-item.open .group-chevron {
+.group-item.open > .group-header .group-chevron {
   transform: rotate(90deg);
 }
 
@@ -657,8 +670,25 @@ body {
   gap: 0.15rem;
 }
 
-.group-item.open .notes-sublist {
+.group-item.open > .notes-sublist {
   display: flex;
+}
+
+.group-children {
+  display: none;
+  flex-direction: column;
+  margin-left: 0.85rem;
+  padding-left: 0.35rem;
+  border-left: 1px solid var(--border-color);
+}
+
+.group-item.open > .group-children {
+  display: flex;
+}
+
+.btn-add-subgroup {
+  white-space: nowrap;
+  font-size: 0.72rem;
 }
 
 .note-item {
